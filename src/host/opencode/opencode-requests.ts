@@ -1,12 +1,14 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, relative } from "node:path";
+import type { OpenCodeClient } from "@opencode/client";
 import {
   experimental_resolveExecutablePath as resolveExecutablePath,
   sanitizeInheritedChildProcessEnv,
   withoutBridgeRuntimeEnv,
 } from "@get-bb/plugin-sdk/provider-bridge";
 import { omitNullTurnId } from "../timeline/timeline.ts";
+import { sameDirectory } from "../timeline/tool-mapping.ts";
 import type { OpenCodeRecord } from "../types.ts";
 
 type RecordValue = OpenCodeRecord;
@@ -18,6 +20,22 @@ export const DYNAMIC_MCP_SERVER_PREFIX = "bb_opencode2_";
 /** Per-session name of the MCP server that exposes BB dynamic tools. */
 export function dynamicMcpServerName(providerThreadId: string) {
   return `${DYNAMIC_MCP_SERVER_PREFIX}${createHash("sha256").update(providerThreadId).digest("hex").slice(0, 20)}`;
+}
+
+/**
+ * OpenCode remembers a session's workspace. A resumed or forked session can
+ * still point at the thread's previous environment, where its BB tool server
+ * is not registered. The caller passes the location it already read during
+ * registration, so moving it costs no extra request.
+ */
+export async function alignSessionLocation(
+  api: Pick<OpenCodeClient, "session">,
+  sessionID: string,
+  currentDirectory: string,
+  directory: string,
+): Promise<void> {
+  if (sameDirectory(currentDirectory, directory)) return;
+  await api.session.move({ sessionID, directory });
 }
 
 export type PermissionRule = {

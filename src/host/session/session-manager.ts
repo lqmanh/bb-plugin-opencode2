@@ -17,6 +17,7 @@ import {
   turnModelRef,
 } from "../opencode/models.ts";
 import {
+  alignSessionLocation,
   BB_INSTRUCTIONS_ENTRY,
   dynamicMcpServerName,
   resolveBbBinDir,
@@ -25,6 +26,7 @@ import {
 } from "../opencode/opencode-requests.ts";
 import { openCodeServer } from "../opencode/opencode-server.ts";
 import { mergeUsageTotals } from "../timeline/opencode-event-router.ts";
+import { sameDirectory } from "../timeline/tool-mapping.ts";
 import { enabledDynamicTools, sameDynamicTools } from "../opencode/prompt.ts";
 import {
   releaseSessionTools,
@@ -286,7 +288,10 @@ export async function registerSession(session: SessionState) {
     session.terminalError = ARCHIVED_SESSION_MESSAGE;
     session.terminalKind = "archived";
   }
+  const locationChanged =
+    !!state?.directory && !sameDirectory(state.directory, session.cwd);
   const reusableProxy =
+    !locationChanged &&
     previous &&
     previous.providerThreadId === session.providerThreadId &&
     previous.dynamicToolProxy &&
@@ -313,6 +318,17 @@ export async function registerSession(session: SessionState) {
   sessionsByProviderId.set(session.providerThreadId, session);
   if (reusableProxy) session.dynamicToolProxy = reusableProxy;
   try {
+    // Register before moving so the resulting session.moved event resolves to
+    // this session and its workspace, not the previous registration.
+    if (state?.directory) {
+      const api = await openCodeServer.api();
+      await alignSessionLocation(
+        api,
+        session.providerThreadId,
+        state.directory,
+        session.cwd,
+      );
+    }
     await installSessionInstructions(session);
     await ensureSessionPermissions(session);
     if (!reusableProxy) await installDynamicTools(session);

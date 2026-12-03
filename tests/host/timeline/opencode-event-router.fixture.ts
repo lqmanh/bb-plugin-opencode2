@@ -13,6 +13,16 @@ import type {
 
 export const emptyApi = createFakeOpenCodeApi();
 
+export function notificationSink() {
+  const notifications: OpenCodeRecord[] = [];
+  return {
+    notifications,
+    notify: (method: string, params: OpenCodeRecord) => {
+      notifications.push({ method, params });
+    },
+  };
+}
+
 export function sessionFixture(
   api: () => Promise<OpenCodeClient>,
   hooks?: NonNullable<ConstructorParameters<typeof OpenCodeEventRouter>[3]>,

@@ -33,6 +33,9 @@ All notable changes to this plugin are documented here. The format follows
 
 ### Fixed
 
+- Resuming, forking, or rewinding a thread after its environment moved now moves
+  the OpenCode session to the thread's workspace, so BB dynamic tools stay
+  available.
 - Cold-start races since OpenCode 2.2.7 could show the usage source as Not
   installed, list no agents, or report native skills as not ready.
 - `agent.updated` now refreshes the Agent option.

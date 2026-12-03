@@ -52,6 +52,7 @@ export {
   usageTotals,
 } from "./timeline/opencode-event-router.ts";
 export {
+  alignSessionLocation,
   forkBoundaryRetainingThrough,
   isSensitiveEnvironmentKey,
   nativeSkillRoots,

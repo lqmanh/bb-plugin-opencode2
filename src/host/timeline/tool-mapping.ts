@@ -321,6 +321,12 @@ function realpathOr(path: string) {
   }
 }
 
+export function sameDirectory(a: string, b: string): boolean {
+  const left = resolve(a);
+  const right = resolve(b);
+  return left === right || realpathOr(left) === realpathOr(right);
+}
+
 /**
  * Workspace-relative path for a file OpenCode touched. OpenCode resolves
  * symlinks (for example /tmp -> /private/tmp on macOS) and reports paths

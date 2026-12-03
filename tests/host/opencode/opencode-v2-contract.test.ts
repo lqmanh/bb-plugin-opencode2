@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   agentOptionChoice,
+  alignSessionLocation,
   answerFormFields,
   dynamicToolRow,
   forkBoundaryRetainingThrough,
@@ -25,6 +26,7 @@ import {
   withoutCommandMention,
   workspacePath,
 } from "../../support/host-api.js";
+import { createFakeOpenCodeClient } from "../../support/opencode-client.fixture.ts";
 import { encodeReferenceId } from "../../../src/shared/references.ts";
 
 const docsReferenceItemId = `reference:${encodeReferenceId({
@@ -134,6 +136,24 @@ test("fork bodies use `before`, never the stripped `boundary` key", () => {
     before: "msg_u2",
   });
   assert.deepEqual(forkBoundaryRetainingThrough(messages, "msg_u2"), {});
+});
+
+test("moves a resumed or forked session into the thread's workspace", async () => {
+  const moves: Array<{ sessionID: string; directory: string }> = [];
+  const api = createFakeOpenCodeClient({
+    session: {
+      move: async (input: { sessionID: string; directory: string }) => {
+        moves.push(input);
+      },
+    },
+  });
+
+  await alignSessionLocation(api, "ses_1", "/old", "/new");
+  assert.deepEqual(moves, [{ sessionID: "ses_1", directory: "/new" }]);
+
+  // Already in the thread's workspace, trailing slash included.
+  await alignSessionLocation(api, "ses_1", "/new/", "/new");
+  assert.equal(moves.length, 1);
 });
 
 const model = (variants: string[], context?: number) => ({

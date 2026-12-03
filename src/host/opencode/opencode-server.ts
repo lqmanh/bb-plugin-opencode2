@@ -919,6 +919,7 @@ export class OpenCodeServer {
   /** The OpenCode state a registered session needs to keep its own flags. */
   async sessionState(sessionId: string): Promise<{
     agent?: string;
+    directory?: string;
     archived: boolean;
     usage: UsageTotals;
     cost?: number;
@@ -926,9 +927,11 @@ export class OpenCodeServer {
     const api = await this.api();
     const info = inputRecord(await api.session.get({ sessionID: sessionId }));
     const agent = stringValue(info.agent);
+    const directory = stringValue(inputRecord(info.location).directory);
     const cost = usageCostAmount(info.cost);
     return {
       ...(agent ? { agent } : {}),
+      ...(directory ? { directory } : {}),
       archived: typeof inputRecord(info.time).archived === "number",
       usage: usageTotals(info.tokens),
       ...(cost !== undefined ? { cost } : {}),

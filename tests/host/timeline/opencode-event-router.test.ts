@@ -4,6 +4,7 @@ import { createFakeOpenCodeApi } from "../../support/opencode-client.fixture.ts"
 import {
   backgroundFixture,
   emptyApi,
+  notificationSink,
   registerChild,
   sessionFixture,
   sessionWithTurnDiff,
@@ -527,9 +528,9 @@ test("adopts a command's inbox message as the turn checkpoint", async () => {
 });
 
 test("fails a turn and reports a deleted OpenCode session", async () => {
-  const notifications: OpenCodeRecord[] = [];
+  const { notifications, notify } = notificationSink();
   const { emitted, lookup, router, session } = sessionFixture(emptyApi, {
-    notify: (method, params) => notifications.push({ method, params }),
+    notify,
   });
 
   await router.handleEvent({
@@ -602,10 +603,10 @@ test("detaches a deleted session even when MCP removal fails", async () => {
 });
 
 test("reports an external archive and clears it on unarchive", async () => {
-  const notifications: OpenCodeRecord[] = [];
+  const { notifications, notify } = notificationSink();
   const { router, session } = sessionFixture(
     emptyApi,
-    { notify: (method, params) => notifications.push({ method, params }) },
+    { notify },
     { active: null },
   );
 
@@ -623,6 +624,37 @@ test("reports an external archive and clears it on unarchive", async () => {
   });
   assert.equal(session.terminalError, undefined);
   assert.equal(session.terminalKind, undefined);
+});
+
+test("ignores the provider's own session move and reports an external one", async () => {
+  const { notifications, notify } = notificationSink();
+  const { router, session } = sessionFixture(
+    emptyApi,
+    { notify },
+    { active: null },
+  );
+
+  // Registration aligns the session to the thread's workspace itself.
+  await router.handleEvent({
+    type: "session.moved",
+    data: {
+      sessionID: session.providerThreadId,
+      location: { directory: `${session.cwd}/` },
+    },
+  });
+  assert.equal(session.terminalKind, undefined);
+  assert.equal(notifications.length, 0);
+
+  await router.handleEvent({
+    type: "session.moved",
+    data: {
+      sessionID: session.providerThreadId,
+      location: { directory: "/elsewhere" },
+    },
+  });
+  assert.equal(session.terminalKind, "moved");
+  assert.match(session.terminalError ?? "", /elsewhere/);
+  assert.equal(notifications[0]?.params.kind, "restartRecommended");
 });
 
 test("syncs agent and title changes made in OpenCode", async () => {

@@ -60,6 +60,7 @@ import {
   metadataFileChanges,
   parseBackgroundCompletion,
   savedImagePath,
+  sameDirectory,
   toolRow,
   touchedPaths,
   workspacePath,
@@ -2227,6 +2228,9 @@ export class OpenCodeEventRouter {
   private async handleSessionMoved(session: SessionState, data: RecordValue) {
     if (session.closing) return;
     const directory = stringValue(inputRecord(data.location).directory);
+    // Registration moves the session to the thread's workspace before tools
+    // are installed, so a move event to that workspace is expected.
+    if (directory && sameDirectory(directory, session.cwd)) return;
     const message = directory
       ? `The OpenCode session moved to ${directory}. Start a new thread to continue there.`
       : MOVED_SESSION_MESSAGE;
