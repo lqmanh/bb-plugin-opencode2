@@ -24,7 +24,10 @@ async function threadLocation(
   bb: BbPluginApi,
   threadId: string,
 ): Promise<ReferenceLocation | undefined> {
-  const [thread] = await bb.sdk.threads.list({ threadIds: [threadId] });
+  const [thread] = await bb.sdk.threads.list({
+    threadIds: [threadId],
+    limit: 1,
+  });
   if (!thread || thread.providerId !== OPENCODE_PROVIDER_ID) return undefined;
   if (!thread.environmentHostId || !thread.environmentPath) return undefined;
   return {

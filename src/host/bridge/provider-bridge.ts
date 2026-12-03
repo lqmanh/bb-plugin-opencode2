@@ -13,6 +13,7 @@ import {
   runBridgeRequest,
   skillsConfigureParamsSchema,
   threadArchiveParamsSchema,
+  threadBackgroundTaskStopParamsSchema,
   threadDiscardParamsSchema,
   threadForkParamsSchema,
   threadNameSetParamsSchema,
@@ -119,7 +120,7 @@ export async function stopSessionForIntent(
   // start a new turn until the user acts again.
   resetReportWake(session, true);
   await client.stopBackgroundTasks(session);
-  await client.cancelImageJobs(session);
+  await client.cancelImageJobs(session.providerThreadId);
   const api = await client.api().catch(() => undefined);
   if (api)
     await api.session
@@ -127,7 +128,7 @@ export async function stopSessionForIntent(
       .catch(() => {});
   // Cancel again for any job the last step started in between, as OpenCode's
   // own stop does.
-  await client.cancelImageJobs(session);
+  await client.cancelImageJobs(session.providerThreadId);
   await client.finish(session, "interrupted");
 }
 
@@ -153,6 +154,7 @@ const PARAM_SCHEMAS = {
   "thread/resume": threadResumeParamsSchema,
   "thread/fork": threadForkParamsSchema,
   "thread/stop": threadStopParamsSchema,
+  "thread/backgroundTask/stop": threadBackgroundTaskStopParamsSchema,
   "thread/discard": threadDiscardParamsSchema,
   "thread/archive": threadArchiveParamsSchema,
   "thread/unarchive": threadUnarchiveParamsSchema,
@@ -282,7 +284,7 @@ async function handle(request: RecordValue) {
           approvalEnforcedBy: "runtime",
           grammarVersions: [THREAD_DELTA_GRAMMAR_V3, THREAD_DELTA_GRAMMAR_V3],
           steerMode: "queue",
-          skills: { configure: true },
+          skills: { configure: true, reconfigure: true },
           commands: { list: true },
         },
       });
@@ -754,6 +756,17 @@ async function handle(request: RecordValue) {
       // dangling rows after the host releases the thread; clearing local
       // tracking here avoids a duplicate close on late completion.
       await stopSessionForIntent(sessions.get(params.threadId), params.intent);
+      sendResult(request.id, { ok: true });
+      return;
+    }
+    case "thread/backgroundTask/stop": {
+      const session = sessions.get(params.threadId);
+      if (!session)
+        throw new Error(
+          openCodeServer.threadBrokenReason(params.threadId) ??
+            "No active OpenCode session",
+        );
+      await openCodeServer.stopBackgroundTask(session, params.familyId);
       sendResult(request.id, { ok: true });
       return;
     }

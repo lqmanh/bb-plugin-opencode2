@@ -618,6 +618,8 @@ export class OpenCodeEventRouter {
     session: SessionState,
     task: BackgroundTaskRecord,
   ) {
+    if (task.shellId || task.childSessionId || task.jobId)
+      task.item.stoppable = true;
     this.emit(session.bbThreadId, [
       {
         kind: "item.progress",
@@ -789,6 +791,20 @@ export class OpenCodeEventRouter {
         item,
       },
     ]);
+  }
+
+  stopBackgroundTask(
+    session: SessionState,
+    familyId: string,
+    reason: string,
+  ): void {
+    const task = session.backgroundTasks.get(familyId);
+    if (!task || task.settled) return;
+    this.settleBackgroundTask(
+      session,
+      task,
+      taskCompletion(task, "cancelled", reason),
+    );
   }
 
   interruptBackgroundTasks(session: SessionState, reason?: string) {
@@ -1028,6 +1044,7 @@ export class OpenCodeEventRouter {
       return;
     }
     task.jobId = jobId;
+    this.emitBackgroundProgress(session, task);
     this.applyPendingBackgroundCompletion(session, task);
   }
 
@@ -1439,7 +1456,10 @@ export class OpenCodeEventRouter {
           const state = inputRecord(record.state);
           if (state.status === "completed") {
             const result = imageToolResult(state.metadata);
-            if (result.jobId) task.jobId = result.jobId;
+            if (result.jobId) {
+              task.jobId = result.jobId;
+              this.emitBackgroundProgress(session, task);
+            }
             if (result.stem) task.imageStem = result.stem;
           } else if (state.status === "error" && !task.settled) {
             const error = inputRecord(state.error);

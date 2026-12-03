@@ -50,6 +50,12 @@ test("opens an image task and renders the result in the receiving turn", async (
   const open = imageTaskOpen(emitted);
   assert.equal(open?.item?.taskType, "local_image");
   assert.equal(open?.item?.description, "A cat");
+  const progress = emitted.find(
+    (delta) =>
+      delta.kind === "item.progress" &&
+      delta.snapshot?.taskType === "local_image",
+  );
+  assert.equal(progress?.snapshot?.stoppable, true);
 
   await router.finish(session, "completed");
   const { inboxId } = await imageReport(event, { path: "/tmp/cat.png" });

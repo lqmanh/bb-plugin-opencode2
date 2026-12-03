@@ -31,6 +31,8 @@ const references = [
   },
 ];
 
+const signal = new AbortController().signal;
+
 async function loadProvider(options: {
   threadProvider?: string;
   threadHost?: string | null;
@@ -89,6 +91,7 @@ test("lists visible references for an OpenCode thread", async () => {
     trigger: "@" as const,
     projectId: "proj_1",
     threadId: "thr_1",
+    experimental_signal: signal,
   };
   const items = await provider.search({ ...context, query: "doc" });
 
@@ -122,6 +125,7 @@ test("lists visible references for a new thread from the default project source"
     query: "",
     projectId: "proj_1",
     threadId: null,
+    experimental_signal: signal,
   });
 
   assert.deepEqual(
@@ -142,6 +146,7 @@ test("lists nothing for an existing thread on another provider", async () => {
     query: "",
     projectId: "proj_1",
     threadId: "thr_1",
+    experimental_signal: signal,
   });
 
   assert.deepEqual(items, []);
@@ -160,6 +165,7 @@ test("returns no items when the host fails", async () => {
       query: "",
       projectId: "proj_1",
       threadId: "thr_1",
+      experimental_signal: signal,
     }),
     [],
   );

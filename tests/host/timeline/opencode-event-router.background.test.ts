@@ -94,11 +94,13 @@ test("maps an explicit background shell to one local_bash task row", async () =>
     (delta) => delta.kind === "item.progress" && delta.snapshot,
   );
   assert.equal(progress?.snapshot.outputFile, "/tmp/shell.out");
+  assert.equal(progress?.snapshot.stoppable, true);
   const close = backgroundTaskClose(emitted);
   assert.equal(close?.status, "completed");
   assert.equal(close?.item.taskStatus, "completed");
   assert.equal(close?.item.summary, "ok");
   assert.equal(close?.item.outputFile, "/tmp/shell.out");
+  assert.equal(close?.item.stoppable, true);
   assert.equal("providerTurnId" in (close ?? {}), false);
   assert.equal(session.backgroundTasks.get("bg:call_shell")?.settled, true);
 });

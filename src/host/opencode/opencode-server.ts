@@ -32,6 +32,7 @@ import {
 import {
   inputRecord,
   stringValue,
+  type BackgroundTaskRecord,
   type OpenCodeRecord,
   type SessionState,
   type UsageTotals,
@@ -65,6 +66,7 @@ import {
   removePluginEntriesFromConfig,
 } from "./opencode-config.ts";
 import {
+  DYNAMIC_MCP_SERVER_PREFIX,
   forkBoundaryRetainingThrough,
   revertTargetRetainingThrough,
   type CheckpointMessage,
@@ -516,6 +518,7 @@ export class OpenCodeServer {
     string,
     Set<{ check(): Promise<void> }>
   >();
+  private readonly mcpSignInWarned = new Set<string>();
   private mcpRegistryLoaded = false;
   private mcpRegistryOperation: Promise<void> = Promise.resolve();
 
@@ -963,11 +966,11 @@ export class OpenCodeServer {
     return { ok: true };
   }
 
-  async cancelImageJobs(session: SessionState): Promise<void> {
+  async cancelImageJobs(sessionID: string): Promise<void> {
     try {
       const api = await this.api();
       const jobs = await api.experimental.job.list({
-        sessionID: session.providerThreadId,
+        sessionID,
         kind: "image",
         status: "running",
         descendants: true,
@@ -980,24 +983,47 @@ export class OpenCodeServer {
     }
   }
 
+  private async stopTaskWork(
+    session: SessionState,
+    task: BackgroundTaskRecord,
+  ): Promise<void> {
+    if (!task.shellId && !task.childSessionId) return;
+    const api = await this.api();
+    if (task.shellId)
+      await api.shell.remove({
+        id: task.shellId,
+        location: { directory: session.cwd },
+      });
+    else if (task.childSessionId)
+      await api.session.interrupt({ sessionID: task.childSessionId });
+  }
+
   async stopBackgroundTasks(session: SessionState): Promise<void> {
     const tasks = [...session.backgroundTasks.values()].filter(
       (task) => !task.settled,
     );
-    const api = await this.api().catch(() => undefined);
     await Promise.allSettled(
-      tasks.map(async (task) => {
-        if (!api) return;
-        if (task.shellId)
-          await api.shell.remove({
-            id: task.shellId,
-            location: { directory: session.cwd },
-          });
-        else if (task.childSessionId)
-          await api.session.interrupt({ sessionID: task.childSessionId });
-      }),
+      tasks.map((task) => this.stopTaskWork(session, task)),
     );
     this.eventRouter.interruptBackgroundTasks(session, "Thread stopped");
+  }
+
+  async stopBackgroundTask(
+    session: SessionState,
+    familyId: string,
+  ): Promise<void> {
+    const task = session.backgroundTasks.get(familyId);
+    if (!task || task.settled)
+      throw new Error("Background task not found or already settled");
+    if (!task.shellId && !task.childSessionId && !task.jobId)
+      throw new Error("Background task has nothing to stop");
+    await this.stopTaskWork(session, task);
+    if (task.childSessionId) await this.cancelImageJobs(task.childSessionId);
+    else if (task.jobId) {
+      const api = await this.api();
+      await api.experimental.job.cancel({ id: task.jobId });
+    }
+    this.eventRouter.stopBackgroundTask(session, familyId, "Task stopped");
   }
 
   private readonly expectedArchiveEvents = new Map<
@@ -1214,6 +1240,50 @@ export class OpenCodeServer {
       }, timeoutMs);
       void check();
     });
+  }
+
+  private async warnMcpSignIn(serverName: string) {
+    if (!serverName || serverName.startsWith(DYNAMIC_MCP_SERVER_PREFIX)) return;
+    const running = [...sessions.values()].filter((session) => session.active);
+    if (running.length === 0) return;
+    const byCwd = new Map<string, SessionState[]>();
+    for (const session of running) {
+      const atCwd = byCwd.get(session.cwd);
+      if (atCwd) atCwd.push(session);
+      else byCwd.set(session.cwd, [session]);
+    }
+    const api = await this.api().catch(() => undefined);
+    if (!api) return;
+    await Promise.all(
+      [...byCwd].map(async ([cwd, atCwd]) => {
+        const result = await api.mcp
+          .list({ location: { directory: cwd } })
+          .catch(() => undefined);
+        if (!result) return;
+        const entry = (Array.isArray(result.data) ? result.data : [])
+          .map(inputRecord)
+          .find((item) => item.name === serverName);
+        const status = stringValue(inputRecord(entry?.status).status);
+        for (const session of atCwd) {
+          const key = `${session.bbThreadId}:${serverName}`;
+          if (status === "connected") {
+            this.mcpSignInWarned.delete(key);
+            continue;
+          }
+          if (status !== "needs_auth" || this.mcpSignInWarned.has(key))
+            continue;
+          this.mcpSignInWarned.add(key);
+          emit(session.bbThreadId, [
+            {
+              kind: "provider.warning",
+              summary: `MCP server ${serverName} needs sign-in`,
+              details: `Run \`opencode mcp auth ${serverName}\` to sign in.`,
+              mcpSignIn: { server: serverName },
+            },
+          ]);
+        }
+      }),
+    );
   }
 
   private reloadTimer?: ReturnType<typeof setTimeout>;
@@ -1483,6 +1553,7 @@ export class OpenCodeServer {
       const waiters = this.mcpWaiters.get(server);
       if (waiters)
         await Promise.all([...waiters].map((waiter) => waiter.check()));
+      void this.warnMcpSignIn(server).catch(() => {});
     }
     await this.eventRouter.handleEvent(event);
   }

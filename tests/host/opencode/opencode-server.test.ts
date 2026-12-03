@@ -6,6 +6,7 @@ import test, { mock } from "node:test";
 import type { ExperimentalJobListInput } from "@opencode/client";
 import {
   OpenCodeServer,
+  createActiveTurn,
   sessions,
   sessionsByProviderId,
 } from "../../support/host-api.js";
@@ -13,7 +14,9 @@ import { createFakeOpenCodeApi } from "../../support/opencode-client.fixture.ts"
 import { createTestSession } from "../../support/session.fixture.ts";
 import {
   ARCHIVED_SESSION_MESSAGE,
+  createInteractionContext,
   type BackgroundTaskRecord,
+  type OpenCodeRecord,
   type SessionState,
 } from "../../../src/host/types.ts";
 import { immediate } from "../../support/async.ts";
@@ -28,6 +31,50 @@ const NO_USAGE = {
 
 function registration(providerThreadId: string, cwd = "/repo") {
   return { providerThreadId, cwd, usage: NO_USAGE };
+}
+
+function backgroundTask(
+  id: string,
+  overrides: Partial<BackgroundTaskRecord> = {},
+): BackgroundTaskRecord {
+  return {
+    id,
+    callId: id,
+    kind: "shell",
+    startedAt: 0,
+    settled: false,
+    item: { type: "backgroundTask", familyId: id },
+    interaction: createInteractionContext({
+      providerTurnId: null,
+      formSessionId: "",
+      background: true,
+    }),
+    ...overrides,
+  };
+}
+
+function captureBridgeDeltas() {
+  const deltas: OpenCodeRecord[] = [];
+  const mocked = mock.method(
+    process.stdout,
+    "write",
+    (chunk: string | Buffer) => {
+      for (const line of chunk.toString().split("\n")) {
+        try {
+          const message = JSON.parse(line) as OpenCodeRecord;
+          if (message.method === "thread/delta")
+            deltas.push(
+              ...((message.params as { deltas?: OpenCodeRecord[] }).deltas ??
+                []),
+            );
+        } catch {
+          // The test runner may write non-JSON data to the same stream.
+        }
+      }
+      return true;
+    },
+  );
+  return { deltas, restore: () => mocked.mock.restore() };
 }
 
 function stubBackground(server: OpenCodeServer, calls: string[]) {
@@ -202,6 +249,69 @@ test("resolves an MCP startup wait from mcp.status.changed", async () => {
 
   assert.equal(await waiting, true);
   assert.equal(listCalls, 2);
+});
+
+test("warns a running thread once when an MCP server needs sign-in", async (t) => {
+  const output = captureBridgeDeltas();
+  t.after(() => {
+    sessions.clear();
+    output.restore();
+  });
+  let status = "needs_auth";
+  const listed: string[] = [];
+  const server = new OpenCodeServer();
+  Object.assign(server, {
+    api: createFakeOpenCodeApi({
+      mcp: {
+        list: async ({ location }: { location: { directory: string } }) => {
+          listed.push(location.directory);
+          return { data: [{ name: "linear", status: { status } }] };
+        },
+      },
+    }),
+  });
+  const running = createTestSession({
+    bbThreadId: "thr_running",
+    providerThreadId: "ses_running",
+    cwd: "/repo",
+    active: createActiveTurn("turn_1", "ses_running"),
+  });
+  sessions.clear();
+  sessions.set(running.bbThreadId, running);
+  const warnings = () =>
+    output.deltas.filter((delta) => delta.kind === "provider.warning");
+  const event = async () => {
+    await server.handleEvent({
+      type: "mcp.status.changed",
+      data: { server: "linear" },
+    });
+    await immediate();
+  };
+
+  await event();
+  assert.deepEqual(listed, ["/repo"]);
+  assert.deepEqual(warnings(), [
+    {
+      kind: "provider.warning",
+      summary: "MCP server linear needs sign-in",
+      details: "Run `opencode mcp auth linear` to sign in.",
+      mcpSignIn: { server: "linear" },
+    },
+  ]);
+
+  await event();
+  assert.equal(warnings().length, 1);
+
+  status = "connected";
+  await event();
+  status = "needs_auth";
+  await event();
+  assert.equal(warnings().length, 2);
+
+  running.active = undefined;
+  await event();
+  assert.deepEqual(listed, ["/repo", "/repo", "/repo", "/repo"]);
+  assert.equal(warnings().length, 2);
 });
 
 test("serializes MCP registry mutations without dropping persisted entries", async (t) => {
@@ -430,7 +540,7 @@ test("stops running background tasks and image jobs once", async () => {
         job: {
           list: async (input: ExperimentalJobListInput) => {
             listed.push(input);
-            return imageLists++ === 0
+            return input.sessionID === "ses_parent" && imageLists++ === 0
               ? [{ id: "image_1" }, { id: "image_code" }]
               : [];
           },
@@ -450,9 +560,9 @@ test("stops running background tasks and image jobs once", async () => {
   });
 
   await server.stopBackgroundTasks(session);
-  await server.cancelImageJobs(session);
+  await server.cancelImageJobs("ses_parent");
   await server.stopBackgroundTasks(session);
-  await server.cancelImageJobs(session);
+  await server.cancelImageJobs("ses_parent");
 
   assert.deepEqual(removed, ["shell_1"]);
   assert.deepEqual(interrupted, ["ses_child"]);
@@ -465,6 +575,79 @@ test("stops running background tasks and image jobs once", async () => {
   assert.deepEqual(listed, [listInput, listInput]);
   assert.deepEqual(canceled, ["image_1", "image_code"]);
   assert.deepEqual(closed, ["Thread stopped"]);
+});
+
+test("stops only the requested background task", async () => {
+  const calls: string[] = [];
+  const server = new OpenCodeServer();
+  const tasks = new Map<string, BackgroundTaskRecord>([
+    ["bg:shell", backgroundTask("bg:shell", { shellId: "shell_1" })],
+    [
+      "bg:child",
+      backgroundTask("bg:child", {
+        kind: "subagent",
+        childSessionId: "ses_child",
+      }),
+    ],
+    [
+      "bg:image",
+      backgroundTask("bg:image", { kind: "image", jobId: "image_1" }),
+    ],
+  ]);
+  const session = createTestSession({
+    providerThreadId: "ses_parent",
+    backgroundTasks: tasks,
+  });
+  Object.assign(server, {
+    api: createFakeOpenCodeApi({
+      shell: {
+        remove: async ({ id }: { id: string }) => {
+          calls.push(`shell:${id}`);
+        },
+      },
+      session: {
+        interrupt: async ({ sessionID }: { sessionID: string }) => {
+          calls.push(`child:${sessionID}`);
+        },
+      },
+      experimental: {
+        job: {
+          list: async (input: ExperimentalJobListInput) => {
+            calls.push(`list:${input.sessionID}`);
+            return [{ id: "image_child" }];
+          },
+          cancel: async ({ id }: { id: string }) => {
+            calls.push(`image:${id}`);
+          },
+        },
+      },
+    }),
+  });
+
+  await server.stopBackgroundTask(session, "bg:shell");
+  await server.stopBackgroundTask(session, "bg:child");
+  await server.stopBackgroundTask(session, "bg:image");
+
+  assert.deepEqual(calls, [
+    "shell:shell_1",
+    "child:ses_child",
+    "list:ses_child",
+    "image:image_child",
+    "image:image_1",
+  ]);
+  assert.deepEqual(
+    [...tasks.values()].map((task) => task.settled),
+    [true, true, true],
+  );
+
+  tasks.set("bg:nothing", backgroundTask("bg:nothing"));
+  const rejected = [
+    ["bg:nothing", /nothing to stop/],
+    ["bg:missing", /not found or already settled/],
+    ["bg:shell", /not found or already settled/],
+  ] as const;
+  for (const [familyId, error] of rejected)
+    await assert.rejects(server.stopBackgroundTask(session, familyId), error);
 });
 
 test("backgrounds a thread from the persisted session registry", async (t) => {

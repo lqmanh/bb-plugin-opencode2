@@ -15,14 +15,16 @@ All notable changes to this plugin are documented here. The format follows
   its report, shows failed Code Mode images as failed rows, and settles a missed
   report on reconnect; a direct call also gets a running task row, and Stop
   cancels running image jobs, including ones started by subagents.
+- Each background task row has its own Stop action; skill changes apply without
+  restarting OpenCode; and a running thread warns once when an MCP server needs
+  sign-in.
 
 ### Changed
 
 - Requires OpenCode 2.4.1 or newer.
 - Each subagent opens a background task row; `state="running"` keeps it open and
-  a final state settles it, even when metadata says completed. Subagents started
-  by a subagent count toward usage and show permissions and forms under the
-  top-level task.
+  a final state settles it. Subagents started by a subagent count toward usage
+  and show permissions and forms under the top-level task.
 - BB sessions deny OpenCode automations (`automation_*`); OpenCode automations
   stay available outside BB.
 - Settings finds the `opencode-usage` plugin by ID or package and prefers a

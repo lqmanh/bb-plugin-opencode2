@@ -130,7 +130,10 @@ export default function plugin(bb: BbPluginApi) {
 
   bb.rpc.register(opencodeThreadRpcContract, {
     async backgroundThread({ threadId }) {
-      const [thread] = await bb.sdk.threads.list({ threadIds: [threadId] });
+      const [thread] = await bb.sdk.threads.list({
+        threadIds: [threadId],
+        limit: 1,
+      });
       if (!thread || thread.providerId !== OPENCODE_PROVIDER_ID) {
         throw new experimental_PluginRpcRefusal({
           code: "not_found",
