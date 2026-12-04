@@ -22,6 +22,8 @@ All notable changes to this plugin are documented here. The format follows
 ### Changed
 
 - Requires OpenCode 2.4.1 or newer.
+- Thread setup no longer waits an extra second for the BB tool server, and a
+  server that never connects is abandoned after five seconds instead of 35.
 - Each subagent opens a background task row; `state="running"` keeps it open and
   a final state settles it. Subagents started by a subagent count toward usage
   and show permissions and forms under the top-level task.
@@ -33,6 +35,10 @@ All notable changes to this plugin are documented here. The format follows
 
 ### Fixed
 
+- A cold or stale model selection can no longer switch the OpenCode session to a
+  model the workspace does not have. The turn fails with a clear
+  unavailable-model error, resume/fork/rewind keep the session usable, and a
+  booting location's model catalog is allowed to settle before BB caches it.
 - Resuming, forking, or rewinding a thread after its environment moved now moves
   the OpenCode session to the thread's workspace, so BB dynamic tools stay
   available.

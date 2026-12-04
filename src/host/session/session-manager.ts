@@ -24,7 +24,10 @@ import {
   sessionEnvironmentVariables,
   sessionPermissionRules,
 } from "../opencode/opencode-requests.ts";
-import { openCodeServer } from "../opencode/opencode-server.ts";
+import {
+  openCodeServer,
+  type OpenCodeModelCatalog,
+} from "../opencode/opencode-server.ts";
 import { mergeUsageTotals } from "../timeline/opencode-event-router.ts";
 import { sameDirectory } from "../timeline/tool-mapping.ts";
 import { enabledDynamicTools, sameDynamicTools } from "../opencode/prompt.ts";
@@ -379,14 +382,61 @@ export async function unregisterSession(
     .catch(() => {});
 }
 
+const MODEL_PROVIDER_RETRY_MS = 250;
+const MODEL_PROVIDER_RETRY_BUDGET_MS = 1_000;
+
+function catalogHasProvider(
+  catalog: OpenCodeModelCatalog,
+  providerID: string,
+): boolean {
+  return catalog.models.some(
+    (model) => stringValue(model.providerID) === providerID,
+  );
+}
+
 export async function ensureSessionModel(
   session: SessionState,
   desired?: ModelRef,
   force = false,
 ) {
   if (!desired) return;
-  const entry = await openCodeServer.lookupModel(session.cwd, modelId(desired));
-  if (entry) session.contextWindow = entry.contextWindow;
+  const id = modelId(desired);
+  const switching = force || !sameModelRef(session.model, desired);
+  let entry = switching
+    ? undefined
+    : await openCodeServer.lookupModel(session.cwd, id);
+  if (!entry) {
+    let catalog = await openCodeServer.modelCatalog(session.cwd, true);
+    entry = catalog.entries.get(id);
+    // A stale selected model is a hard failure at turn start. Resume, fork,
+    // and rewind must still reach the session, so only turns wait for a
+    // provider that may still be loading.
+    if (!entry && !force && !catalogHasProvider(catalog, desired.providerID)) {
+      const deadline = Date.now() + MODEL_PROVIDER_RETRY_BUDGET_MS;
+      while (Date.now() < deadline) {
+        await new Promise((resolve) =>
+          setTimeout(resolve, MODEL_PROVIDER_RETRY_MS),
+        );
+        catalog = await openCodeServer.modelCatalog(session.cwd, true);
+        entry = catalog.entries.get(id);
+        if (entry || catalogHasProvider(catalog, desired.providerID)) break;
+      }
+    }
+  }
+  if (!entry) {
+    if (force) {
+      // Keep the session usable; a later turn that names a model re-checks
+      // and reports the missing model instead of running on the model
+      // OpenCode still holds.
+      session.model = undefined;
+      session.contextWindow = undefined;
+      return;
+    }
+    throw new Error(
+      `Model ${id} is not available in this workspace. Choose another model.`,
+    );
+  }
+  session.contextWindow = entry.contextWindow;
   // BB levels the model lacks are not sent; compare what OpenCode receives.
   const resolved = resolveModelVariant(desired, entry);
   if (!force && sameModelRef(session.model, resolved)) return;

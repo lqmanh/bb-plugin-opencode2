@@ -19,7 +19,7 @@ import {
   type OpenCodeRecord,
   type SessionState,
 } from "../../../src/host/types.ts";
-import { immediate } from "../../support/async.ts";
+import { immediate, retryWithMockTimers } from "../../support/async.ts";
 
 const NO_USAGE = {
   input: 0,
@@ -28,6 +28,17 @@ const NO_USAGE = {
   cacheRead: 0,
   cacheWrite: 0,
 };
+
+function modelRecord(providerID: string, id: string) {
+  return {
+    providerID,
+    id,
+    name: id,
+    enabled: true,
+    variants: [],
+    limit: { context: 128_000 },
+  };
+}
 
 function registration(providerThreadId: string, cwd = "/repo") {
   return { providerThreadId, cwd, usage: NO_USAGE };
@@ -111,6 +122,72 @@ function agentServer(list: () => Promise<{ data: unknown[] }>) {
   });
   return server;
 }
+
+function modelServer(
+  list: () => Promise<{ data: unknown[] }>,
+  defaultModel: unknown = null,
+) {
+  const server = new OpenCodeServer();
+  Object.assign(server, {
+    api: createFakeOpenCodeApi({
+      model: { list, default: async () => ({ data: defaultModel }) },
+    }),
+  });
+  return server;
+}
+
+test("invalidates the model catalog on config.updated", async () => {
+  let listCalls = 0;
+  const server = modelServer(async () => {
+    listCalls += 1;
+    return { data: [modelRecord("opencode-go", "deepseek-v4.1-flash")] };
+  });
+
+  await retryWithMockTimers(async () => {
+    await server.modelCatalog("/repo");
+    const settledCalls = listCalls;
+    await server.modelCatalog("/repo");
+    assert.equal(listCalls, settledCalls);
+
+    await server.handleEvent({ type: "config.updated", data: {} });
+    await server.modelCatalog("/repo");
+
+    // Clearing the settled marker forces a full settle, not a single read.
+    assert.ok(listCalls - settledCalls >= 3);
+  });
+});
+
+test("settles a cold model catalog before exposing it", async () => {
+  const globalModels = [
+    modelRecord("opencode", "seaglass-alpha-free"),
+    ...Array.from({ length: 48 }, (_, index) =>
+      modelRecord("opencode", `free-${index}`),
+    ),
+    ...Array.from({ length: 39 }, (_, index) =>
+      modelRecord("opencode-go", `go-${index}`),
+    ),
+  ];
+  const workspaceModels = Array.from({ length: 39 }, (_, index) =>
+    modelRecord("opencode-go", `go-${index}`),
+  );
+  let listCalls = 0;
+  const server = modelServer(async () => {
+    listCalls += 1;
+    return { data: listCalls <= 2 ? globalModels : workspaceModels };
+  }, workspaceModels[0]);
+
+  const catalog = await retryWithMockTimers(() =>
+    server.modelCatalog("/repo", true),
+  );
+
+  assert.equal(catalog.models.length, 39);
+  assert.equal(catalog.entries.has("opencode/seaglass-alpha-free"), false);
+  assert.ok(listCalls >= 4);
+
+  const settledCalls = listCalls;
+  await retryWithMockTimers(() => server.modelCatalog("/repo", true));
+  assert.equal(listCalls, settledCalls + 1);
+});
 
 test("follows checkpoint cursors even when a page is shorter than the requested limit", async () => {
   const inputs: { limit?: number; order?: string; cursor?: string }[] = [];

@@ -19,7 +19,7 @@ const LOOPBACK_HOST = "127.0.0.1";
 const MAX_PROXY_MESSAGE_BYTES = 1024 * 1024;
 // Only guard receiving the request on the local proxy. Execution is bounded by
 // OpenCode's MCP timeout and the turn's abort signal, not by a second timer.
-const PROXY_HANDSHAKE_TIMEOUT_MS = 30_000;
+const PROXY_HANDSHAKE_TIMEOUT_MS = 5_000;
 const MAX_DYNAMIC_TOOLS = 256;
 
 type RecordValue = Record<string, unknown>;

@@ -105,6 +105,7 @@ export {
   stopSessionForIntent,
 } from "./bridge/provider-bridge.ts";
 export {
+  ensureSessionModel,
   planAgentTransition,
   planPermissionModeForTurn,
   sessionFromParams,

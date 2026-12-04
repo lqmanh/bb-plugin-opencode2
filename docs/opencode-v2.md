@@ -182,17 +182,19 @@ elsewhere is recorded so this plugin does not send a stale reply.
 
 ## Live refresh
 
-Provider, model, and credential events invalidate the model catalog;
-`command.updated` invalidates commands; `agent.updated` republishes the agent
-option for sessions in that location; native skills are refreshed on turns that
-mention one; `installation.update-available` clears the cached latest CLI
+`config.updated`, provider, model, and credential events invalidate the model
+catalog; `command.updated` invalidates commands; `agent.updated` republishes the
+agent option for sessions in that location; native skills are refreshed on turns
+that mention one; `installation.update-available` clears the cached latest CLI
 version. BB keeps its own caches and updates them on its own schedule.
 
 ## Cold locations
 
 Since 2.2.7, OpenCode does not wait for plugins in request handlers. A cold
 location can briefly return empty `agent.list` and `skill.list` results and
-leave plugins out of `plugin.list`; those reads are retried.
+leave plugins out of `plugin.list`; those reads are retried. The model catalog
+can also answer with the pre-config global list before the workspace config
+loads, so it is settled before the host caches it.
 
 ## Native skills plugin
 

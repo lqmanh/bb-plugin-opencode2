@@ -37,7 +37,7 @@ import {
   type SessionState,
   type UsageTotals,
 } from "../types.ts";
-import { coldList } from "./cold-list.ts";
+import { coldList, settledList } from "./cold-list.ts";
 import {
   agentOptionChoice,
   agentSessionOption,
@@ -89,9 +89,9 @@ const SKILLS_READY_RETRIES = 3;
 const SKILLS_RELOAD_INTERVAL_MS = 30_000;
 const COMMAND_CATALOG_MAX = 500;
 const ARCHIVE_EVENT_TTL_MS = 30_000;
-// OpenCode abandons MCP startup after 30s; this is only a last-resort guard for a missed status event.
-const MCP_CONNECT_TIMEOUT_MS = 35_000;
-const MCP_SETTLE_MS = 1_000;
+// OpenCode waits for a starting MCP server before each step; this only guards
+// a missed status event for the local BB tool server.
+const MCP_CONNECT_TIMEOUT_MS = 5_000;
 const CONFIG_RELOAD_RETRY_MS = 30_000;
 // Give up after a day of continuous activity; a service restart applies it.
 const CONFIG_RELOAD_MAX_ATTEMPTS = 2_880;
@@ -768,6 +768,7 @@ export class OpenCodeServer {
       throw new Error("OpenCode connection was stopped during startup");
     }
     this.client = client;
+    this.invalidateModelCatalogs();
     this.eventAbortController?.abort();
     this.eventAbortController = new AbortController();
     void this.consumeEvents(this.eventAbortController.signal);
@@ -809,6 +810,8 @@ export class OpenCodeServer {
   }
 
   private modelCatalogs: CatalogCache<OpenCodeModelCatalog> = new Map();
+  /** Workspaces whose catalog has finished its cold-start settle. */
+  private settledModelCatalogs = new Set<string>();
 
   /**
    * OpenCode's models and default model for a workspace. Cached briefly so a
@@ -826,7 +829,7 @@ export class OpenCodeServer {
       async () => {
         const api = await this.api();
         const location = { directory: cwd };
-        const models = await coldList(async () => {
+        const loadModels = async () => {
           const list = await api.model.list({ location });
           return (Array.isArray(list.data) ? list.data : [])
             .map(inputRecord)
@@ -836,10 +839,22 @@ export class OpenCodeServer {
                 stringValue(model.providerID) !== undefined &&
                 stringValue(model.id) !== undefined,
             );
-        });
-        const fallback = await api.model
+        };
+        // Settle only once per workspace. Later fresh reads trust the config
+        // events that invalidate this cache instead of re-sampling the list.
+        const modelsPromise = this.settledModelCatalogs.has(cwd)
+          ? loadModels()
+          : settledList(loadModels).then(({ items, settled }) => {
+              if (settled) this.settledModelCatalogs.add(cwd);
+              return items;
+            });
+        const fallbackPromise = api.model
           .default({ location })
           .catch(() => undefined);
+        const [models, fallback] = await Promise.all([
+          modelsPromise,
+          fallbackPromise,
+        ]);
         const defaultModel = inputRecord(fallback?.data);
         const defaultId =
           stringValue(defaultModel.providerID) && stringValue(defaultModel.id)
@@ -910,6 +925,7 @@ export class OpenCodeServer {
 
   invalidateModelCatalogs() {
     this.modelCatalogs.clear();
+    this.settledModelCatalogs.clear();
   }
 
   invalidateCommands() {
@@ -1197,17 +1213,14 @@ export class OpenCodeServer {
         waiters.delete(waiter);
         if (waiters.size === 0) this.mcpWaiters.delete(serverName);
       };
-      const finish = async (status: "connected" | "failed", error?: string) => {
+      const finish = (status: "connected" | "failed", error?: string) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         cleanup();
         if (status === "connected") {
-          // OpenCode lists the server's tools before it reports "connected",
-          // but refreshes the tool set a session step sees a few hundred
-          // milliseconds later, with no event to wait on. Measured under
-          // 500 ms on OpenCode 2.0.27.
-          await new Promise((settle) => setTimeout(settle, MCP_SETTLE_MS));
+          // OpenCode reconciles MCP tools before each step, so connected is
+          // enough; no extra settle delay is needed.
           resolve(true);
           return;
         }
@@ -1531,6 +1544,7 @@ export class OpenCodeServer {
         return;
     }
     if (
+      eventType === "config.updated" ||
       eventType === "provider.updated" ||
       eventType === "model.updated" ||
       eventType === "credential.updated"
