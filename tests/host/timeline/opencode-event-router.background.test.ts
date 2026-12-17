@@ -8,9 +8,7 @@ import {
   completeShell,
   delegationClose,
   emptyApi,
-  formApi,
   imageTaskClose,
-  permissionApi,
   startImageTask,
   startShellTask,
   startSubagentTask,
@@ -265,16 +263,30 @@ test("keeps late background completions after the spawning turn finishes", async
   assert.equal("providerTurnId" in (close ?? {}), false);
 });
 
-test("routes a background child permission after the parent turn ends", async () => {
+test("routes a background child's permission and form after the parent turn ends", async () => {
   const requests: OpenCodeRecord[] = [];
-  const replies: OpenCodeRecord[] = [];
-  const api = permissionApi(async (input: OpenCodeRecord) => {
-    replies.push(input);
+  const permissionReplies: OpenCodeRecord[] = [];
+  const formReplies: OpenCodeRecord[] = [];
+  const api = createFakeOpenCodeApi({
+    permission: {
+      reply: async (input: OpenCodeRecord) => {
+        permissionReplies.push(input);
+      },
+    },
+    session: {
+      form: {
+        reply: async (input: OpenCodeRecord) => {
+          formReplies.push(input);
+        },
+      },
+    },
   });
-  const { event, router, session } = backgroundFixture(api, {
+  const { emitted, event, router, session } = backgroundFixture(api, {
     requestInteraction: async (_method, params) => {
       requests.push(params);
-      return { decision: "allow_once" };
+      return params.payload?.kind === "approval"
+        ? { decision: "allow_once" }
+        : { kind: "user_answer", answers: { name: { freeText: "Ada" } } };
     },
   });
 
@@ -286,33 +298,6 @@ test("routes a background child permission after the parent turn ends", async ()
     action: "read",
     message: "read?",
   });
-  await nextTick();
-
-  assert.equal(requests.length, 1);
-  assert.equal(requests[0].turnId, null);
-  assert.equal(requests[0].threadId, "bb-thread");
-  assert.deepEqual(replies, [
-    { sessionID: "ses_child", requestID: "per_1", decision: "once" },
-  ]);
-});
-
-test("routes a background child form with the child session id and task parentRef", async () => {
-  const requests: OpenCodeRecord[] = [];
-  const formReplies: OpenCodeRecord[] = [];
-  const api = formApi({
-    reply: async (input: OpenCodeRecord) => {
-      formReplies.push(input);
-    },
-  });
-  const { emitted, event, router, session } = backgroundFixture(api, {
-    requestInteraction: async (_method, params) => {
-      requests.push(params);
-      return { kind: "user_answer", answers: { name: { freeText: "Ada" } } };
-    },
-  });
-
-  await startSubagentTask(event);
-  await router.finish(session, "completed");
   await event("form.created", {
     sessionID: "ses_child",
     form: {
@@ -324,8 +309,15 @@ test("routes a background child form with the child session id and task parentRe
   });
   await nextTick();
 
-  assert.equal(requests.length, 1);
-  assert.equal(requests[0].turnId, null);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(
+    requests.map((request) => request.turnId),
+    [null, null],
+  );
+  assert.equal(requests[0].threadId, "bb-thread");
+  assert.deepEqual(permissionReplies, [
+    { sessionID: "ses_child", requestID: "per_1", decision: "once" },
+  ]);
   assert.equal(formReplies.length, 1);
   assert.equal(formReplies[0].sessionID, "ses_child");
   const row = emitted.find(
@@ -357,39 +349,56 @@ test("does not create a background task for a denied subagent", async () => {
   assert.match(delegation?.item.summary ?? "", /Native subagents/);
 });
 
-test("maps reconciled shell status and exit codes", async (t) => {
-  const scenarios = [
+test("reconciles shell tasks from OpenCode status", async (t) => {
+  type ShellScenario = {
+    name: string;
+    shell?: OpenCodeRecord;
+    getError?: unknown;
+    close?: string;
+    task?: string;
+    summary?: string;
+    error?: RegExp;
+  };
+  const scenarios: ShellScenario[] = [
     {
       name: "exited zero",
-      status: "exited",
-      exit: 0,
+      shell: { status: "exited", exit: 0 },
       close: "completed",
       task: "completed",
-      error: undefined,
+      summary: "output",
     },
     {
       name: "exited non-zero",
-      status: "exited",
-      exit: 7,
+      shell: { status: "exited", exit: 7 },
       close: "failed",
       task: "failed",
+      summary: "output",
       error: /Exited with code 7/,
     },
     {
       name: "timeout",
-      status: "timeout",
-      exit: undefined,
+      shell: { status: "timeout" },
       close: "failed",
       task: "failed",
+      summary: "output",
       error: /timed out/,
     },
     {
       name: "killed",
-      status: "killed",
-      exit: undefined,
+      shell: { status: "killed" },
       close: "interrupted",
       task: "stopped",
-      error: undefined,
+      summary: "output",
+    },
+    { name: "running", shell: { status: "running" } },
+    { name: "get failure", getError: new Error("shell service unavailable") },
+    {
+      name: "missing",
+      getError: shellNotFound(),
+      close: "interrupted",
+      task: "stopped",
+      summary: "Shell is no longer available in OpenCode",
+      error: /no longer available/,
     },
   ];
 
@@ -398,200 +407,140 @@ test("maps reconciled shell status and exit codes", async (t) => {
       const { close } = await reconcileShell(
         createFakeOpenCodeApi({
           shell: {
-            get: async () => ({
-              data: shellInfo({ status: scenario.status, exit: scenario.exit }),
-            }),
+            get: async () => {
+              if (scenario.getError) throw scenario.getError;
+              return { data: shellInfo(scenario.shell ?? {}) };
+            },
             output: async () => shellOutput("output"),
           },
         }),
       );
 
+      if (!scenario.close) {
+        assert.equal(close, undefined);
+        return;
+      }
       assert.equal(close?.status, scenario.close);
       assert.equal(close?.item?.taskStatus, scenario.task);
-      assert.equal(close?.item?.summary, "output");
+      assert.equal(close?.item?.summary, scenario.summary);
       if (scenario.error)
         assert.match(close?.item?.error ?? "", scenario.error);
     });
   }
 });
 
-test("keeps running or unavailable shells open", async (t) => {
-  const scenarios = [
+test("reconciles subagent tasks from session state", async (t) => {
+  type SubagentScenario = {
+    name: string;
+    get: (call: number) => OpenCodeRecord;
+    active?: OpenCodeRecord;
+    close?: string;
+    task?: string;
+    summary?: string | null;
+    error?: RegExp;
+  };
+  const staleTime = { created: 1, updated: 3, busy: 3, idle: 2 };
+  const scenarios: SubagentScenario[] = [
     {
-      name: "running",
-      get: async () => ({ data: shellInfo({ status: "running" }) }),
-    },
-    {
-      name: "get failure",
-      get: async () => {
-        throw new Error("shell service unavailable");
-      },
-    },
-  ];
-
-  for (const scenario of scenarios) {
-    await t.test(scenario.name, async () => {
-      const { close } = await reconcileShell(
-        createFakeOpenCodeApi({ shell: { get: scenario.get } }),
-      );
-
-      assert.equal(close, undefined);
-    });
-  }
-});
-
-test("settles a missing shell as stopped", async () => {
-  const { close } = await reconcileShell(
-    createFakeOpenCodeApi({
-      shell: {
-        get: async () => {
-          throw shellNotFound();
-        },
-      },
-    }),
-  );
-
-  assert.equal(close?.status, "interrupted");
-  assert.match(close?.item?.error ?? "", /no longer available/);
-});
-
-test("settles a missed subagent completion from its outcome", async (t) => {
-  const scenarios = [
-    {
-      outcome: "succeeded",
+      name: "succeeded outcome",
+      get: () => childSession({ outcome: "succeeded" }),
       close: "completed",
       task: "completed",
-      error: undefined,
+      summary: null,
     },
     {
-      outcome: "failed",
+      name: "failed outcome",
+      get: () => childSession({ outcome: "failed" }),
       close: "failed",
       task: "failed",
+      summary: null,
       error: /Background task failed/,
     },
     {
-      outcome: "interrupted",
+      name: "interrupted outcome",
+      get: () => childSession({ outcome: "interrupted" }),
       close: "interrupted",
       task: "stopped",
-      error: undefined,
+      summary: null,
     },
-  ];
-
-  for (const scenario of scenarios) {
-    await t.test(scenario.outcome, async () => {
-      const { close } = await reconcileSubagent(
-        createFakeOpenCodeApi({
-          session: {
-            get: async () => childSession({ outcome: scenario.outcome }),
-          },
-        }),
-      );
-
-      assert.equal(close?.status, scenario.close);
-      assert.equal(close?.item?.taskStatus, scenario.task);
-      assert.equal(close?.item?.summary, undefined);
-      if (scenario.error)
-        assert.match(close?.item?.error ?? "", scenario.error);
-    });
-  }
-});
-
-test("falls through a stale outcome on a busy child", async (t) => {
-  const scenarios = [
-    { name: "active", active: { ses_child: {} }, close: undefined },
     {
-      name: "inactive",
+      name: "busy child keeps stale outcome open",
+      get: () => childSession({ outcome: "succeeded", time: staleTime }),
+      active: { ses_child: {} },
+    },
+    {
+      name: "busy child later inactive",
+      get: () => childSession({ outcome: "succeeded", time: staleTime }),
       active: {},
       close: "interrupted",
+      task: "stopped",
+      summary: "Subagent is no longer running in OpenCode",
+      error: /no longer running/,
+    },
+    {
+      name: "late outcome on re-read",
+      get: (call) =>
+        call === 0
+          ? childSession({ time: { created: 1, updated: 3, busy: 3 } })
+          : childSession({
+              outcome: "succeeded",
+              time: { created: 1, updated: 4, busy: 3, idle: 4 },
+            }),
+      active: {},
+      close: "completed",
+      task: "completed",
+      summary: null,
+    },
+    {
+      name: "inactive child without outcome",
+      get: () => childSession(),
+      active: {},
+      close: "interrupted",
+      task: "stopped",
+      summary: "Subagent is no longer running in OpenCode",
+      error: /no longer running/,
+    },
+    {
+      name: "missing session",
+      get: () => {
+        throw sessionNotFound();
+      },
+      close: "interrupted",
+      task: "stopped",
+      summary: "Subagent session is no longer available in OpenCode",
+      error: /no longer available/,
+    },
+    {
+      name: "other session.get failure",
+      get: () => {
+        throw new Error("session service unavailable");
+      },
     },
   ];
 
   for (const scenario of scenarios) {
     await t.test(scenario.name, async () => {
+      let reads = 0;
       const { close } = await reconcileSubagent(
         createFakeOpenCodeApi({
           session: {
-            get: async () =>
-              childSession({
-                outcome: "succeeded",
-                time: { created: 1, updated: 3, busy: 3, idle: 2 },
-              }),
-            active: async () => scenario.active,
+            get: async () => scenario.get(reads++),
+            active: async () => scenario.active ?? {},
           },
         }),
       );
 
+      if (!scenario.close) {
+        assert.equal(close, undefined);
+        return;
+      }
       assert.equal(close?.status, scenario.close);
-      if (scenario.close)
-        assert.match(close?.item?.error ?? "", /no longer running/);
+      assert.equal(close?.item?.taskStatus, scenario.task);
+      assert.equal(close?.item?.summary, scenario.summary ?? undefined);
+      if (scenario.error)
+        assert.match(close?.item?.error ?? "", scenario.error);
     });
   }
-});
-
-test("settles an inactive child from its late outcome", async () => {
-  let reads = 0;
-  const { close } = await reconcileSubagent(
-    createFakeOpenCodeApi({
-      session: {
-        get: async () => {
-          reads += 1;
-          return reads === 1
-            ? childSession({ time: { created: 1, updated: 3, busy: 3 } })
-            : childSession({
-                outcome: "succeeded",
-                time: { created: 1, updated: 4, busy: 3, idle: 4 },
-              });
-        },
-        active: async () => ({}),
-      },
-    }),
-  );
-
-  assert.equal(close?.status, "completed");
-  assert.equal(close?.item?.taskStatus, "completed");
-});
-
-test("settles an inactive child without an outcome as stopped", async () => {
-  const { close } = await reconcileSubagent(
-    createFakeOpenCodeApi({
-      session: {
-        get: async () => childSession(),
-        active: async () => ({}),
-      },
-    }),
-  );
-
-  assert.equal(close?.status, "interrupted");
-  assert.match(close?.item?.error ?? "", /no longer running/);
-});
-
-test("settles a missing subagent session as stopped", async () => {
-  const { close } = await reconcileSubagent(
-    createFakeOpenCodeApi({
-      session: {
-        get: async () => {
-          throw sessionNotFound();
-        },
-      },
-    }),
-  );
-
-  assert.equal(close?.status, "interrupted");
-  assert.match(close?.item?.error ?? "", /no longer available/);
-});
-
-test("leaves a subagent open on other session.get failures", async () => {
-  const { close } = await reconcileSubagent(
-    createFakeOpenCodeApi({
-      session: {
-        get: async () => {
-          throw new Error("session service unavailable");
-        },
-      },
-    }),
-  );
-
-  assert.equal(close, undefined);
 });
 
 test("keeps reconciling other tasks after a session.active failure", async () => {
@@ -709,34 +658,22 @@ test("closes open task rows as interrupted when the thread stops", async () => {
   assert.equal(session.backgroundTasks.get("bg:call_image")?.settled, true);
 });
 
-test("closes a background shell when OpenCode reports it exited", async (t) => {
-  const scenarios = [
-    {
-      name: "shell.exited",
-      via: "shell.exited" as const,
-      text: undefined as string | undefined,
-    },
+test("closes a background shell when OpenCode reports it exited", async () => {
+  for (const scenario of [
+    { name: "shell.exited", via: "shell.exited" as const, text: undefined },
     {
       name: "session.shell.ended with output",
       via: "session.shell.ended" as const,
       text: "done",
     },
-  ];
-
-  for (const scenario of scenarios) {
-    await t.test(scenario.name, async () => {
-      const { emitted, event } = backgroundFixture();
-
-      await startShellTask(event, { command: "true" });
-      await completeShell(event, {
-        via: scenario.via,
-        text: scenario.text,
-      });
-
-      const close = backgroundTaskClose(emitted);
-      assert.equal(close?.status, "completed");
-      assert.equal(close?.item.taskStatus, "completed");
-      if (scenario.text) assert.equal(close?.item.summary, scenario.text);
-    });
+  ]) {
+    const { emitted, event } = backgroundFixture();
+    await startShellTask(event, { command: "true" });
+    await completeShell(event, { via: scenario.via, text: scenario.text });
+    const close = backgroundTaskClose(emitted);
+    assert.equal(close?.status, "completed", scenario.name);
+    assert.equal(close?.item.taskStatus, "completed", scenario.name);
+    if (scenario.text)
+      assert.equal(close?.item.summary, scenario.text, scenario.name);
   }
 });

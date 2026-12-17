@@ -287,10 +287,11 @@ export async function registerSession(session: SessionState) {
     if (state.cost !== undefined)
       session.usageCost = Math.max(session.usageCost ?? 0, state.cost);
   }
-  if (state?.archived) {
-    session.terminalError = ARCHIVED_SESSION_MESSAGE;
-    session.terminalKind = "archived";
-  }
+  if (state?.archived)
+    session.terminal = {
+      kind: "archived",
+      message: ARCHIVED_SESSION_MESSAGE,
+    };
   const locationChanged =
     !!state?.directory && !sameDirectory(state.directory, session.cwd);
   const reusableProxy =
@@ -342,8 +343,8 @@ export async function registerSession(session: SessionState) {
   }
   await installSessionEnvironment(session);
   // Best-effort: lets a later same-thread rewind (edit/rewind) find this
-  // session even after a worker restart. A registry failure only degrades to
-  // the old in-memory behavior.
+  // session even after a worker restart. A registry failure only logs the
+  // error and leaves the mapping unpersisted.
   await openCodeServer
     .rememberSessionRegistration(session.bbThreadId, {
       providerThreadId: session.providerThreadId,

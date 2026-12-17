@@ -35,9 +35,6 @@ export {
   mapModel,
   modelCatalogEntry,
   resolveModelVariant,
-  modelRefFromOptions,
-  sameModelRef,
-  turnModelRef,
 } from "./opencode/models.ts";
 export {
   OpenCodeServer,
@@ -45,10 +42,8 @@ export {
 } from "./opencode/opencode-server.ts";
 export {
   mergeChildUsage,
-  mergeUsageTotals,
   OpenCodeEventRouter,
   shellExitCode,
-  usageDeltas,
   usageTotals,
 } from "./timeline/opencode-event-router.ts";
 export {
@@ -72,8 +67,6 @@ export {
   referenceMentions,
   sameDynamicTools,
   selectedCommandMention,
-  SUBAGENT_DISABLED_TOOL_ERROR,
-  subagentDisabledToolError,
   toolFailureError,
   withoutCommandMention,
 } from "./opencode/prompt.ts";
@@ -85,9 +78,8 @@ export {
   addBbToolsRule,
   ensureBbToolsRule,
   ensurePluginEntry,
-  globalConfigPath,
-  removePluginEntries,
-  removePluginEntriesFromConfig,
+  removePluginEntry,
+  removePluginEntryFromConfig,
   upsertPluginEntry,
 } from "./opencode/opencode-config.ts";
 export {
@@ -118,8 +110,6 @@ export {
   sessionsByProviderId,
 } from "./session/session-teardown.ts";
 export {
-  boundedTimelineDelta,
-  boundedTimelineText,
   isManualCompactionTurn,
   itemKeyForOpenItem,
   manualCompactionOutcomeDeltas,

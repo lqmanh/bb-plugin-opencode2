@@ -547,11 +547,11 @@ async function handle(request: RecordValue) {
           openCodeServer.threadBrokenReason(params.threadId) ??
             "No active OpenCode session",
         );
-      if (session.terminalError) throw new Error(session.terminalError);
+      if (session.terminal) throw new Error(session.terminal.message);
       if (session.active) throw new Error("An OpenCode turn is already active");
       resetReportWake(session, false);
       const providerTurnId = nextTurnId();
-      const active = createActiveTurn(providerTurnId, session.providerThreadId);
+      const active = createActiveTurn(providerTurnId);
       session.active = active;
       if (isManualCompactionTurn(params.input)) {
         const messageId = `msg_${Date.now()}_${Math.random().toString(36).slice(2)}`;
@@ -676,7 +676,7 @@ async function handle(request: RecordValue) {
           openCodeServer.threadBrokenReason(params.threadId) ??
             "No active OpenCode session",
         );
-      if (session.terminalError) throw new Error(session.terminalError);
+      if (session.terminal) throw new Error(session.terminal.message);
       const clientRequestId = stringValue(params.clientRequestId);
       if (!clientRequestId)
         throw new Error("Missing clientRequestId for steered input");
@@ -688,7 +688,7 @@ async function handle(request: RecordValue) {
       const openedTurn = !active;
       if (!active) {
         const providerTurnId = nextTurnId();
-        active = createActiveTurn(providerTurnId, session.providerThreadId);
+        active = createActiveTurn(providerTurnId);
         session.active = active;
         emit(session.bbThreadId, [
           {

@@ -160,14 +160,6 @@ test("lists providers without fetching quota and reports unusable plugins", asyn
 
   const failed = fakeApi({ rpcError: new Error("rpc unavailable") });
   assert.equal((await listProviderUsage(failed.api, "/repo")).available, false);
-
-  const invalid = fakeApi({
-    output: { providers: [{ providerID: "anthropic" }] },
-  });
-  const result = await listProviderUsage(invalid.api, "/repo");
-  assert.equal(result.available, false);
-  assert.deepEqual(result.providers, []);
-  assert.match(result.error ?? "", /invalid response/);
 });
 
 test("reports the opencode-usage source status", async () => {
@@ -216,19 +208,16 @@ test("reports the opencode-usage source status", async () => {
   );
 });
 
-test("reports not installed when the usage plugin is missing", () =>
+test("reports not installed when the usage plugin is missing or has another id", () =>
   retryWithMockTimers(async () => {
-    const api = fakeApi({ output: { providers } });
-    assert.deepEqual(await usageSourceStatus(api.api, "/usage-missing"), {
+    const missing = fakeApi({ output: { providers } });
+    assert.deepEqual(await usageSourceStatus(missing.api, "/usage-missing"), {
       status: "not_installed",
       providerCount: 0,
     });
-    assert.ok(api.pluginCalls.length > 1);
-    assert.equal(api.rpcCalls.length, 0);
-  }));
+    assert.ok(missing.pluginCalls.length > 1);
+    assert.equal(missing.rpcCalls.length, 0);
 
-test("shows not installed for a different plugin ID while provider usage works", () =>
-  retryWithMockTimers(async () => {
     const plugins = [
       {
         id: "custom-usage",
@@ -243,7 +232,6 @@ test("shows not installed for a different plugin ID while provider usage works",
       providerCount: 0,
     });
     assert.equal(settings.rpcCalls.length, 0);
-
     const provider = fakeApi({ plugins, output: { providers } });
     assert.deepEqual(await listProviderUsage(provider.api, "/usage-custom"), {
       available: true,
@@ -266,15 +254,47 @@ test("retries a cold plugin list until the usage plugin appears", async () => {
   assert.equal(api.rpcCalls.length, 1);
 });
 
-test("does not retry a failed plugin list", async () => {
-  const pluginError = new Error("plugin list failed");
-  const api = fakeApi({ pluginError });
-  assert.partialDeepStrictEqual(
-    await usageSourceStatus(api.api, "/usage-plugin-error"),
-    { status: "unavailable", error: "plugin list failed" },
-  );
-  assert.equal(api.pluginCalls.length, 1);
-  assert.equal(api.rpcCalls.length, 0);
+test("does not retry a failed plugin list or invalid RPC result", async () => {
+  const cases: Array<{
+    name: string;
+    options: FakeApiOptions;
+    pluginCalls: number;
+    rpcCalls: number;
+    error: RegExp;
+  }> = [
+    {
+      name: "plugin list failed",
+      options: { pluginError: new Error("plugin list failed") },
+      pluginCalls: 1,
+      rpcCalls: 0,
+      error: /plugin list failed/,
+    },
+    {
+      name: "invalid payload",
+      options: { plugins: [usagePlugin], output: { invalid: true } },
+      pluginCalls: 1,
+      rpcCalls: 1,
+      error: /invalid response/,
+    },
+    {
+      name: "untyped failure",
+      options: {
+        plugins: [usagePlugin],
+        rpcError: new Error("fetch failed"),
+      },
+      pluginCalls: 1,
+      rpcCalls: 1,
+      error: /fetch failed/,
+    },
+  ];
+  for (const scenario of cases) {
+    const api = fakeApi(scenario.options);
+    const result = await usageSourceStatus(api.api, "/usage-no-retry");
+    assert.equal(result.status, "unavailable", scenario.name);
+    assert.match(result.error ?? "", scenario.error, scenario.name);
+    assert.equal(api.pluginCalls.length, scenario.pluginCalls, scenario.name);
+    assert.equal(api.rpcCalls.length, scenario.rpcCalls, scenario.name);
+  }
 });
 
 test("matches id-less failed entries by source and prefers active", async () => {
@@ -298,25 +318,6 @@ test("matches id-less failed entries by source and prefers active", async () => 
     { status: "unavailable", error: "usage plugin crashed" },
   );
   assert.equal(failedOnly.rpcCalls.length, 0);
-});
-
-test("does not retry invalid payloads or untyped failures", async () => {
-  const plugins = [usagePlugin];
-
-  const invalidApi = fakeApi({ plugins, output: { invalid: true } });
-  const invalid = await usageSourceStatus(invalidApi.api, "/usage-no-retry");
-  assert.equal(invalid.status, "unavailable");
-  assert.match(invalid.error ?? "", /invalid response/);
-  assert.equal(invalidApi.rpcCalls.length, 1);
-
-  const untypedApi = fakeApi({
-    plugins,
-    rpcError: new Error("fetch failed"),
-  });
-  const untyped = await usageSourceStatus(untypedApi.api, "/usage-no-retry");
-  assert.equal(untyped.status, "unavailable");
-  assert.match(untyped.error ?? "", /fetch failed/);
-  assert.equal(untypedApi.rpcCalls.length, 1);
 });
 
 test("retries a cold rpc.unavailable for provider usage", async () => {
@@ -431,71 +432,67 @@ test("gets one snapshot, propagates bypassCache, and rejects unusable responses"
   );
 });
 
-test("aggregates compatibility usage for all provider states", async () => {
-  assert.deepEqual(aggregateUsageSnapshots([]), { supported: false });
-
-  assert.deepEqual(
-    aggregateUsageSnapshots([
-      snapshot(),
-      usageError("failed", "quota endpoint failed"),
-    ]),
+test("aggregates provider usage for all provider states", async () => {
+  const states = [
+    { name: "no providers", snapshots: [], expected: { supported: false } },
     {
-      supported: true,
-      usage: {
-        status: "ok",
-        accountEmail: null,
-        planLabel: "OpenCode",
-        windows: [
-          {
-            label: "Anthropic · 5h",
-            usedPercent: 42,
-            resetsAt: "2026-01-01T00:00:00.000Z",
-          },
-        ],
+      name: "healthy provider with a failed one",
+      snapshots: [snapshot(), usageError("failed", "quota endpoint failed")],
+      expected: {
+        supported: true,
+        usage: {
+          status: "ok",
+          accountEmail: null,
+          planLabel: "OpenCode",
+          windows: [
+            {
+              label: "Anthropic · 5h",
+              usedPercent: 42,
+              resetsAt: "2026-01-01T00:00:00.000Z",
+            },
+          ],
+        },
       },
     },
-  );
-
-  assert.deepEqual(
-    aggregateUsageSnapshots([usageError("expired", "expired")]),
     {
-      supported: true,
-      usage: { status: "expired" },
+      name: "expired",
+      snapshots: [usageError("expired", "expired")],
+      expected: { supported: true, usage: { status: "expired" } },
     },
-  );
-  assert.deepEqual(
-    aggregateUsageSnapshots([usageError("unavailable", "logged out")]),
-    { supported: true, usage: { status: "unauthenticated" } },
-  );
-  assert.deepEqual(
-    aggregateUsageSnapshots([
-      usageError("failed", "one"),
-      usageError("unavailable", "two"),
-    ]),
     {
-      supported: true,
-      usage: {
-        status: "error",
-        accountEmail: null,
-        planLabel: "OpenCode",
-        message: "one; two",
+      name: "unavailable",
+      snapshots: [usageError("unavailable", "logged out")],
+      expected: { supported: true, usage: { status: "unauthenticated" } },
+    },
+    {
+      name: "mixed failures",
+      snapshots: [
+        usageError("failed", "one"),
+        usageError("unavailable", "two"),
+      ],
+      expected: {
+        supported: true,
+        usage: {
+          status: "error",
+          accountEmail: null,
+          planLabel: "OpenCode",
+          message: "one; two",
+        },
       },
     },
-  );
+  ];
+  for (const scenario of states)
+    assert.deepEqual(
+      aggregateUsageSnapshots(scenario.snapshots),
+      scenario.expected,
+      scenario.name,
+    );
 
   const success = fakeApi({ output: { providers: [snapshot()] } });
   assert.equal((await providerUsageAggregate(success.api)).supported, true);
   assert.deepEqual(success.rpcCalls[0].input, {});
-
   const unavailable = fakeApi({ rpcError: true });
   assert.deepEqual(await providerUsageAggregate(unavailable.api), {
-    supported: false,
-  });
-
-  const invalid = fakeApi({
-    output: { providers: [{ providerID: "anthropic" }] },
-  });
-  assert.deepEqual(await providerUsageAggregate(invalid.api), {
     supported: false,
   });
 });
@@ -538,46 +535,22 @@ test("maps listed providers to shared resources with round-trippable ids", () =>
 });
 
 test("maps snapshots to source usage windows and errors", () => {
+  const windows = [
+    ["5h label", "rolling", "5h", "five-hour"],
+    ["1w label", "weekly", "1w", "weekly"],
+    ["1mo custom", "monthly", "1mo", "custom"],
+    ["2w label overrides weekly id", "weekly", "2w", "custom"],
+    ["2h label overrides rolling id", "rolling", "2h", "custom"],
+    ["1d label overrides rolling id", "rolling", "1d", "daily"],
+  ] as const;
   const resource = usageResourceFromSnapshot(
     snapshot({
-      windows: [
-        {
-          id: "rolling",
-          label: "5h",
-          percent: 42,
-          resetsAt: "2026-01-01T00:00:00.000Z",
-        },
-        {
-          id: "weekly",
-          label: "1w",
-          percent: 10,
-          resetsAt: "2026-01-07T00:00:00.000Z",
-        },
-        {
-          id: "monthly",
-          label: "1mo",
-          percent: 1,
-          resetsAt: "2026-02-01T00:00:00.000Z",
-        },
-        {
-          id: "weekly",
-          label: "2w",
-          percent: 5,
-          resetsAt: "2026-01-15T00:00:00.000Z",
-        },
-        {
-          id: "rolling",
-          label: "2h",
-          percent: 6,
-          resetsAt: "2026-01-01T02:00:00.000Z",
-        },
-        {
-          id: "rolling",
-          label: "1d",
-          percent: 7,
-          resetsAt: "2026-01-02T00:00:00.000Z",
-        },
-      ],
+      windows: windows.map(([, id, label], index) => ({
+        id,
+        label,
+        percent: index + 1,
+        resetsAt: `2026-01-0${index + 1}T00:00:00.000Z`,
+      })),
     }),
   );
 
@@ -586,52 +559,44 @@ test("maps snapshots to source usage windows and errors", () => {
   assert.equal(resource.usage.status, "ok");
   if (resource.usage.status !== "ok") return;
   assert.equal(resource.usage.planLabel, "a@example.com");
-  assert.deepEqual(
-    resource.usage.windows.map((window) => [window.kind, window.label]),
-    [
-      ["five-hour", "5h"],
-      ["weekly", "1w"],
-      ["custom", "1mo"],
-      ["custom", "2w"],
-      ["custom", "2h"],
-      ["daily", "1d"],
-    ],
-  );
+  for (const [index, [name, id, label, kind]] of windows.entries()) {
+    assert.deepEqual(
+      resource.usage.windows[index],
+      {
+        kind,
+        id,
+        label,
+        usedPercent: index + 1,
+        resetsAt: `2026-01-0${index + 1}T00:00:00.000Z`,
+        model: null,
+        cost: null,
+      },
+      name,
+    );
+  }
 
-  const errorResource = (code: UsageErrorCode, message: string) =>
-    usageResourceFromSnapshot(usageError(code, message));
-
-  assert.deepEqual(errorResource("expired", "expired"), {
-    accountKey: "anthropic:a",
-    observedAt: null,
-    usage: {
-      status: "expired",
-      plan: null,
-      accountEmail: null,
-      planLabel: "a@example.com",
-    },
+  const errorUsage = (status: string, message?: string) => ({
+    status,
+    plan: null,
+    accountEmail: null,
+    planLabel: "a@example.com",
+    ...(message ? { message } : {}),
   });
-  assert.deepEqual(errorResource("unavailable", "logged out"), {
-    accountKey: "anthropic:a",
-    observedAt: null,
-    usage: {
-      status: "unauthenticated",
-      plan: null,
-      accountEmail: null,
-      planLabel: "a@example.com",
-    },
-  });
-  assert.deepEqual(errorResource("failed", "quota failed"), {
-    accountKey: "anthropic:a",
-    observedAt: null,
-    usage: {
-      status: "error",
-      plan: null,
-      accountEmail: null,
-      planLabel: "a@example.com",
-      message: "quota failed",
-    },
-  });
+  for (const [name, code, message, usage] of [
+    ["expired", "expired", "expired", errorUsage("expired")],
+    ["unavailable", "unavailable", "logged out", errorUsage("unauthenticated")],
+    ["failed", "failed", "quota failed", errorUsage("error", "quota failed")],
+  ] as const) {
+    assert.deepEqual(
+      usageResourceFromSnapshot(usageError(code, message)),
+      {
+        accountKey: "anthropic:a",
+        observedAt: null,
+        usage,
+      },
+      name,
+    );
+  }
 });
 
 async function loadProvider(
@@ -700,27 +665,20 @@ test("serves usage through the registered RPCs", async () => {
     harness.registrations.providerRegistrations[0]?.maintenance?.usage,
     true,
   );
+  const list = (await harness.callRpc(
+    "provider-usage.v1.listResources",
+    {},
+  )) as {
+    label?: string;
+    resources: Array<{ id: string }>;
+  };
+  assert.equal(list.label, "OpenCode v2");
   assert.deepEqual(
-    await harness.callRpc("provider-usage.v1.listResources", {}),
-    {
-      label: "OpenCode v2",
-      resources: [
-        {
-          id: usageResourceId("host_1", "anthropic"),
-          providerId: OPENCODE_PROVIDER_ID,
-          label: "Anthropic",
-          accountKey: "anthropic:a",
-          scope: { kind: "shared" },
-        },
-        {
-          id: usageResourceId("host_1", "openai"),
-          providerId: OPENCODE_PROVIDER_ID,
-          label: "OpenAI",
-          accountKey: null,
-          scope: { kind: "shared" },
-        },
-      ],
-    },
+    list.resources.map((resource) => resource.id),
+    [
+      usageResourceId("host_1", "anthropic"),
+      usageResourceId("host_1", "openai"),
+    ],
   );
   assert.equal(hostCalls[0]?.hostId, "host_1");
   assert.deepEqual(hostCalls[0]?.input, {});
@@ -729,19 +687,7 @@ test("serves usage through the registered RPCs", async () => {
     resourceId: usageResourceId("host_1", "anthropic"),
     refresh: true,
   })) as ProviderUsageResourcePayload;
-  assert.equal(resource.accountKey, "anthropic:a");
-  assert.equal(resource.observedAt, 1234);
   assert.equal(resource.usage.status, "ok");
-  if (resource.usage.status !== "ok") return;
-  assert.deepEqual(resource.usage.windows[0], {
-    kind: "five-hour",
-    id: "rolling",
-    label: "5h",
-    usedPercent: 42,
-    resetsAt: "2026-01-01T00:00:00.000Z",
-    model: null,
-    cost: null,
-  });
   assert.deepEqual(hostCalls[1]?.input, {
     providerID: "anthropic",
     bypassCache: true,

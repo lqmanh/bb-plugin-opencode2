@@ -237,10 +237,10 @@ function imageCompletionKey(jobId: string) {
 
 function completionKey(completion: BackgroundCompletion) {
   return completion.kind === "shell"
-    ? shellCompletionKey(completion.shellId ?? completion.id)
+    ? shellCompletionKey(completion.id)
     : completion.kind === "image"
-      ? imageCompletionKey(completion.jobId ?? completion.id)
-      : childCompletionKey(completion.childId ?? completion.id);
+      ? imageCompletionKey(completion.id)
+      : childCompletionKey(completion.id);
 }
 
 function forgetToolCall(active: ActiveTurn, eventId: string) {
@@ -257,8 +257,6 @@ function taskCompletion(
   return {
     kind: task.kind,
     id: task.shellId ?? task.childSessionId ?? task.id,
-    ...(task.shellId ? { shellId: task.shellId } : {}),
-    ...(task.childSessionId ? { childId: task.childSessionId } : {}),
     state,
     text,
   };
@@ -273,7 +271,6 @@ function shellCompletion(
   return {
     kind: "shell",
     id: shellId,
-    shellId,
     state:
       status === "killed"
         ? "cancelled"
@@ -315,13 +312,15 @@ function usageSnapshotDeltas(
   const total = addUsage(parent, child.totals);
   const last = active
     ? usageTotals(active.lastStepTokens ?? {})
-    : (session.lastUsage?.tokens ?? zeroUsage());
+    : (session.lastUsage ?? zeroUsage());
   const size = session.contextWindow ?? null;
   const used = active
     ? active.lastStepTokens
       ? usageTotal(last)
       : null
-    : (session.lastUsage?.used ?? null);
+    : session.lastUsage
+      ? usageTotal(last)
+      : null;
   const totalCost =
     session.usageCost === undefined
       ? child.cost
@@ -370,10 +369,8 @@ export function usageDeltas(
   session.usage = parent;
   const parentCost = usageCostAmount(cost);
   if (parentCost !== undefined) session.usageCost = parentCost;
-  if (active?.lastStepTokens) {
-    const last = usageTotals(active.lastStepTokens);
-    session.lastUsage = { tokens: last, used: usageTotal(last) };
-  }
+  if (active?.lastStepTokens)
+    session.lastUsage = usageTotals(active.lastStepTokens);
   return usageSnapshotDeltas(session, active, parent, children);
 }
 
@@ -561,7 +558,6 @@ export class OpenCodeEventRouter {
     record.backgroundTaskId = task.id;
     delete record.topLevelTaskId;
     task.childSessionId = childId;
-    task.interaction.formSessionId = childId;
     return record;
   }
 
@@ -597,7 +593,6 @@ export class OpenCodeEventRouter {
       item,
       interaction: createInteractionContext({
         providerTurnId: null,
-        formSessionId: "",
         background: true,
       }),
     };
@@ -646,10 +641,7 @@ export class OpenCodeEventRouter {
         taskId: task.id,
       });
       const file = session.shellOutputFiles.get(shellId);
-      if (file) {
-        task.outputFile = file;
-        task.item.outputFile = file;
-      }
+      if (file) task.item.outputFile = file;
     } else {
       const childId = stringValue(raw.sessionID);
       if (!childId) return;
@@ -771,7 +763,6 @@ export class OpenCodeEventRouter {
       taskStatus,
       ...(summary ? { summary } : {}),
       ...(error ? { error } : {}),
-      ...(task.outputFile ? { outputFile: task.outputFile } : {}),
     };
     if (task.kind === "subagent" && task.childSessionId) {
       const child = this.childSessions.get(task.childSessionId);
@@ -847,16 +838,8 @@ export class OpenCodeEventRouter {
   ) {
     const task =
       completion.kind === "shell"
-        ? ((completion.shellId
-            ? this.backgroundTaskForShell(session, completion.shellId)
-            : undefined) ??
-          (completion.jobId
-            ? this.backgroundTaskForShell(session, completion.jobId)
-            : undefined))
-        : this.backgroundTaskForChild(
-            session,
-            completion.childId ?? completion.id,
-          );
+        ? this.backgroundTaskForShell(session, completion.id)
+        : this.backgroundTaskForChild(session, completion.id);
     if (completion.state === "running") {
       // The child reported while its own background work runs; a later report
       // settles the task.
@@ -895,8 +878,7 @@ export class OpenCodeEventRouter {
     },
   ) {
     if (completion.kind !== "image" || completion.state === "running") return;
-    const jobId = completion.jobId ?? completion.id;
-    const task = this.imageTaskForJobId(session, jobId);
+    const task = this.imageTaskForJobId(session, completion.id);
     if (!task) {
       this.bufferBackgroundCompletion(session, completion);
       if (options.queueWithoutTask)
@@ -940,8 +922,7 @@ export class OpenCodeEventRouter {
     // A cancelled job normally sends no notice; ignore a stray report.
     if (completion.state !== "completed" && completion.state !== "error")
       return;
-    const jobId = completion.jobId ?? completion.id;
-    if (session.emittedImageReports.has(jobId)) return;
+    if (session.emittedImageReports.has(completion.id)) return;
     const paths =
       completion.state === "completed" ? (completion.paths ?? []) : [];
     if (completion.state === "completed" && paths.length === 0) return;
@@ -953,7 +934,7 @@ export class OpenCodeEventRouter {
       session.pendingImageReports,
       key,
       {
-        jobId,
+        jobId: completion.id,
         state: completion.state,
         ...(completion.state === "completed" ? { paths } : {}),
         ...(stem ? { stem } : {}),
@@ -1056,7 +1037,7 @@ export class OpenCodeEventRouter {
   }
 
   private openProviderTurn(session: SessionState) {
-    const active = createProviderTurn(session.providerThreadId);
+    const active = createProviderTurn();
     session.active = active;
     this.emit(session.bbThreadId, [{ kind: "turn.open" }]);
     return active;
@@ -1095,10 +1076,8 @@ export class OpenCodeEventRouter {
   ) {
     rememberBounded(session.shellOutputFiles, shellId, file, 200);
     for (const task of session.backgroundTasks.values())
-      if (task.shellId === shellId && !task.settled) {
-        task.outputFile = file;
+      if (task.shellId === shellId && !task.settled)
         task.item.outputFile = file;
-      }
   }
 
   private handleShellStarted(session: SessionState, data: RecordValue) {
@@ -1491,8 +1470,7 @@ export class OpenCodeEventRouter {
         const report = parseBackgroundCompletion(message);
         if (report?.kind !== "image" || report.state === "running") continue;
         const inboxId =
-          stringValue(inputRecord(message).id) ??
-          `job:${report.jobId ?? report.id}`;
+          stringValue(inputRecord(message).id) ?? `job:${report.id}`;
         this.absorbImageReport(session, report, inboxId, {
           delivered: true,
           skipSettled: true,
@@ -1516,7 +1494,6 @@ export class OpenCodeEventRouter {
           {
             kind: "image",
             id: job.id,
-            jobId: job.id,
             state,
             text: "",
             ...(path ? { paths: [path] } : {}),
@@ -1690,7 +1667,7 @@ export class OpenCodeEventRouter {
       !active &&
       session.pendingReportIds.size > 0 &&
       !session.closing &&
-      !session.terminalError
+      !session.terminal
     )
       active = this.openProviderTurn(session);
     if (
@@ -2225,8 +2202,7 @@ export class OpenCodeEventRouter {
     if (session.closing) return;
     if (session.active)
       await this.finish(session, "failed", DELETED_SESSION_MESSAGE);
-    session.terminalError = DELETED_SESSION_MESSAGE;
-    session.terminalKind = "deleted";
+    session.terminal = { kind: "deleted", message: DELETED_SESSION_MESSAGE };
     this.notifyRecovery(session, "restartRecommended", DELETED_SESSION_MESSAGE);
     await this.detachSession(session, DELETED_SESSION_MESSAGE);
   }
@@ -2240,8 +2216,7 @@ export class OpenCodeEventRouter {
     const message = directory
       ? `The OpenCode session moved to ${directory}. Start a new thread to continue there.`
       : MOVED_SESSION_MESSAGE;
-    session.terminalError = message;
-    session.terminalKind = "moved";
+    session.terminal = { kind: "moved", message };
     if (session.active) await this.finish(session, "failed", message);
     this.interruptBackgroundTasks(session, message);
     this.clearBackgroundTasks(session);
@@ -2250,15 +2225,16 @@ export class OpenCodeEventRouter {
 
   private handleSessionArchived(session: SessionState) {
     if (session.closing) return;
-    session.terminalError = ARCHIVED_SESSION_MESSAGE;
-    session.terminalKind = "archived";
+    session.terminal = {
+      kind: "archived",
+      message: ARCHIVED_SESSION_MESSAGE,
+    };
     this.notifyRecovery(session, "sessionArchived", ARCHIVED_SESSION_MESSAGE);
   }
 
   private handleSessionUnarchived(session: SessionState) {
-    if (session.terminalKind !== "archived") return;
-    session.terminalError = undefined;
-    session.terminalKind = undefined;
+    if (session.terminal?.kind !== "archived") return;
+    session.terminal = undefined;
   }
 
   /** Mirror an agent selected in OpenCode back into BB's session options. */

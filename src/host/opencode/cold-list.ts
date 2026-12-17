@@ -6,8 +6,8 @@ const CATALOG_STABLE_READS = 3;
 const CATALOG_SETTLE_READS = CATALOG_STABLE_READS + 1;
 
 /**
- * Load a list, retrying while it is empty. Since OpenCode 2.2.7, a cold
- * location answers list reads before its plugins finish loading.
+ * Load a list, retrying while it is empty. A cold location answers list reads
+ * before its plugins finish loading.
  */
 export async function coldList<T>(
   load: () => Promise<T[]>,

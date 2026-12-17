@@ -33,9 +33,7 @@ export const LOCAL_IMAGE_TASK_TYPE = "local_image";
 export const BACKGROUND_TASK_PREFIX = "bg:";
 
 function isShellTool(name: string) {
-  return ["bash", "shell", "exec", "run", "command"].includes(
-    name.toLowerCase(),
-  );
+  return ["bash", "shell"].includes(name.toLowerCase());
 }
 
 export function isImageTool(name: string) {
@@ -43,7 +41,7 @@ export function isImageTool(name: string) {
 }
 
 function shellCommand(input: OpenCodeRecord) {
-  return firstInputString(input, ["command", "cmd", "script"]) ?? "";
+  return stringValue(input.command) ?? "";
 }
 
 function delegationLabel(input: OpenCodeRecord) {
@@ -104,9 +102,6 @@ export function backgroundRunMetadata(name: string, rawMetadata: unknown) {
 export type BackgroundCompletion = {
   kind: "shell" | "subagent" | "image";
   id: string;
-  shellId?: string;
-  jobId?: string;
-  childId?: string;
   state: BackgroundCompletionState;
   text: string;
   /** Every saved file for a completed image report. */
@@ -188,7 +183,7 @@ export function parseBackgroundCompletion(
     completionKind === "image"
       ? jobId
       : completionKind === "shell"
-        ? (jobId ?? shellId)
+        ? (shellId ?? jobId)
         : childId;
   if (!id) return undefined;
   const state = completionState(
@@ -204,9 +199,6 @@ export function parseBackgroundCompletion(
   return {
     kind: completionKind,
     id,
-    ...(shellId ? { shellId } : {}),
-    ...(jobId ? { jobId } : {}),
-    ...(childId ? { childId } : {}),
     state,
     text: body,
     ...(paths.length > 0 ? { paths } : {}),
@@ -449,19 +441,15 @@ function fileReadRow(path: string) {
 }
 
 function todoSteps(input: RecordValue) {
-  const todos = Array.isArray(input.todos)
-    ? input.todos
-    : Array.isArray(input.items)
-      ? input.items
-      : undefined;
+  const todos = Array.isArray(input.todos) ? input.todos : undefined;
   if (!todos) return undefined;
   const steps = todos
     .map((value: unknown) => {
       const todo = inputRecord(value);
-      const step = stringValue(todo.content ?? todo.text ?? todo.title);
+      const step = stringValue(todo.content);
       if (!step) return undefined;
       const status =
-        todo.status === "completed" || todo.status === "done"
+        todo.status === "completed"
           ? ("completed" as const)
           : ("pending" as const);
       return { step, status };
@@ -474,7 +462,7 @@ function todoSteps(input: RecordValue) {
 }
 
 function patchPaths(input: RecordValue) {
-  const patchText = stringValue(input.patchText ?? input.patch ?? input.diff);
+  const patchText = stringValue(input.patchText);
   if (!patchText) return undefined;
   const out: string[] = [];
   for (const match of patchText.matchAll(
@@ -488,40 +476,18 @@ function patchPaths(input: RecordValue) {
 
 function patchTitle(input: RecordValue) {
   return presentationTitle(
-    patchPaths(input)?.[0] ??
-      stringValue(input.patchText ?? input.patch ?? input.diff) ??
-      "",
+    patchPaths(input)?.[0] ?? stringValue(input.patchText) ?? "",
   );
 }
 
 export function touchedPaths(name: string, rawInput: unknown): string[] {
   const tool = name.toLowerCase();
   const input = inputRecord(rawInput);
-  if (["write", "edit", "multiedit"].includes(tool)) {
-    const path = firstInputString(input, [
-      "filePath",
-      "file_path",
-      "path",
-      "filename",
-      "file",
-    ]);
+  if (["write", "edit"].includes(tool)) {
+    const path = stringValue(input.path);
     return path ? [path] : [];
   }
-  if (["apply_patch", "patch"].includes(tool)) {
-    return (
-      patchPaths(input) ??
-      (() => {
-        const path = firstInputString(input, [
-          "filePath",
-          "file_path",
-          "path",
-          "filename",
-          "file",
-        ]);
-        return path ? [path] : [];
-      })()
-    );
-  }
+  if (tool === "patch") return patchPaths(input) ?? [];
   return [];
 }
 
@@ -558,22 +524,15 @@ export function dynamicToolRow(
 export function toolRow(name: string, rawInput: unknown, cwd: string) {
   const input = inputRecord(rawInput);
   const tool = name.toLowerCase();
-  const path = firstInputString(input, [
-    "filePath",
-    "file_path",
-    "path",
-    "filename",
-    "file",
-  ]);
+  const path = stringValue(input.path);
 
-  if (["read", "read_file", "cat"].includes(tool) && path) {
+  if (tool === "read" && path) {
     if (isDirectory(path, cwd)) return directoryRow(path);
     return fileReadRow(path);
   }
 
-  if (["grep", "search", "codesearch", "code_search"].includes(tool)) {
-    const query =
-      firstInputString(input, ["pattern", "query", "search", "text"]) ?? "";
+  if (tool === "grep") {
+    const query = stringValue(input.pattern) ?? "";
     return {
       item: {
         type: "search",
@@ -585,28 +544,11 @@ export function toolRow(name: string, rawInput: unknown, cwd: string) {
     };
   }
 
-  if (["glob", "find", "find_files"].includes(tool)) {
-    const query =
-      firstInputString(input, ["pattern", "filePattern", "query"]) ??
-      path ??
-      "";
+  if (tool === "glob") {
+    const query = stringValue(input.pattern) ?? path ?? "";
     return {
       item: { type: "search", mode: "path", query },
       presentation: searchPresentation({ mode: "path", query }),
-    };
-  }
-
-  if (["list", "ls", "list_directory", "list_files"].includes(tool)) {
-    const query = path ?? ".";
-    return {
-      item: { type: "search", mode: "list", query },
-      presentation: {
-        icon: { glyph: "FolderOpen" },
-        label: { pending: "Listing files", completed: "Listed files" },
-        ...(presentationTitle(query)
-          ? { title: presentationTitle(query) }
-          : {}),
-      },
     };
   }
 
@@ -628,16 +570,16 @@ export function toolRow(name: string, rawInput: unknown, cwd: string) {
     };
   }
 
-  if (["websearch", "web_search", "search_web"].includes(tool)) {
-    const query = firstInputString(input, ["query", "search", "q"]);
+  if (tool === "websearch") {
+    const query = stringValue(input.query);
     return {
       item: { type: "webSearch", queries: query ? [query] : [] },
       presentation: webSearchPresentation(query),
     };
   }
 
-  if (["webfetch", "web_fetch", "fetch", "read_web_page"].includes(tool)) {
-    const url = firstInputString(input, ["url", "uri"]);
+  if (tool === "webfetch") {
+    const url = stringValue(input.url);
     if (url)
       return {
         item: { type: "webFetch", url, pattern: null },
@@ -645,10 +587,10 @@ export function toolRow(name: string, rawInput: unknown, cwd: string) {
       };
   }
 
-  if (["write", "edit", "apply_patch", "patch", "multiedit"].includes(tool)) {
+  if (["write", "edit", "patch"].includes(tool)) {
     const title =
-      tool === "apply_patch" || tool === "patch"
-        ? (patchTitle(input) ?? (path ? presentationTitle(path) : undefined))
+      tool === "patch"
+        ? patchTitle(input)
         : path
           ? presentationTitle(path)
           : undefined;
@@ -677,9 +619,7 @@ export function toolRow(name: string, rawInput: unknown, cwd: string) {
   }
 
   if (tool === "skill") {
-    const title = presentationTitle(
-      firstInputString(input, ["name", "skill", "id"]) ?? "",
-    );
+    const title = presentationTitle(stringValue(input.id) ?? "");
     return {
       item: { type: "tool", tool: name, args: input },
       presentation: {
@@ -690,7 +630,7 @@ export function toolRow(name: string, rawInput: unknown, cwd: string) {
     };
   }
 
-  if (tool === "todowrite" || tool === "todoread") {
+  if (tool === "todowrite") {
     const steps = todoSteps(input);
     if (steps) {
       return {
@@ -706,15 +646,11 @@ export function toolRow(name: string, rawInput: unknown, cwd: string) {
         ),
       };
     }
-    const title = presentationTitle(
-      firstInputString(input, ["content", "text", "title"]) ?? "",
-    );
     return {
       item: { type: "tool", tool: name, args: input },
       presentation: {
         icon: { glyph: "Toolbox" },
         label: { pending: "Updating tasks", completed: "Updated tasks" },
-        ...(title ? { title } : {}),
       },
     };
   }
@@ -724,14 +660,9 @@ export function toolRow(name: string, rawInput: unknown, cwd: string) {
       ? input.questions
       : undefined;
     const first = questions
-      ?.map((value: unknown) => {
-        const question = inputRecord(value);
-        return stringValue(question.question ?? question.text);
-      })
+      ?.map((value: unknown) => stringValue(inputRecord(value).question))
       .find(Boolean);
-    const title = presentationTitle(
-      first ?? firstInputString(input, ["question", "text", "prompt"]) ?? "",
-    );
+    const title = presentationTitle(first ?? "");
     return {
       item: { type: "tool", tool: name, args: input },
       presentation: {
@@ -761,39 +692,6 @@ export function toolRow(name: string, rawInput: unknown, cwd: string) {
         label: { pending: "Running code", completed: "Ran code" },
         ...(title ? { title } : {}),
       },
-    };
-  }
-
-  if (tool === "lsp") {
-    const title = presentationTitle(
-      [
-        firstInputString(input, ["operation", "method", "command"]),
-        path ?? firstInputString(input, ["file", "uri"]),
-      ]
-        .filter(Boolean)
-        .join(" "),
-    );
-    return {
-      item: { type: "tool", tool: name, args: input },
-      presentation: {
-        icon: { glyph: "Toolbox" },
-        label: { pending: "Querying code", completed: "Queried code" },
-        ...(title ? { title } : {}),
-      },
-    };
-  }
-
-  if (tool === "codesearch") {
-    const query =
-      firstInputString(input, ["query", "pattern", "search", "text"]) ?? "";
-    return {
-      item: {
-        type: "search",
-        mode: "content",
-        query,
-        ...(path ? { path } : {}),
-      },
-      presentation: searchPresentation({ mode: "content", query }),
     };
   }
 

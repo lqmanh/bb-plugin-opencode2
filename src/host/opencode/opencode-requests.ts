@@ -75,16 +75,12 @@ const CROSS_SESSION_DENY_RULES: readonly PermissionRule[] = [
 // session rules OpenCode never asks and BB's permission modes do nothing.
 const ACCEPT_EDITS_ALLOWED_ACTIONS = [
   "read",
-  "list",
   "grep",
   "glob",
-  "codesearch",
-  "lsp",
   "edit",
   "question",
   "skill",
   "todowrite",
-  "todoread",
 ];
 
 /**
@@ -136,13 +132,10 @@ export function sessionPermissionRules(input: {
   if (input.disableSubagents)
     rules.push({ action: "subagent", resource: "*", effect: "deny" });
   // Session rules are merged after the agent's rules, so full mode's broad
-  // allow would otherwise override the plan agent's edit deny.
+  // allow would otherwise override the plan agent's edit deny. OpenCode's
+  // write and patch tools use the edit action.
   if (input.planMode)
-    rules.push(
-      { action: "edit", resource: "*", effect: "deny" },
-      { action: "write", resource: "*", effect: "deny" },
-      { action: "patch", resource: "*", effect: "deny" },
-    );
+    rules.push({ action: "edit", resource: "*", effect: "deny" });
   rules.push(AUTOMATION_DENY_RULE, ...CROSS_SESSION_DENY_RULES);
   return rules;
 }
@@ -213,38 +206,20 @@ export async function resolveBbBinDir(): Promise<string | undefined> {
  * message after C. When C is already the last user turn, forking through the
  * tip (or no revert) keeps everything.
  */
-export type CheckpointMessage = { id: string; type?: string };
-
-function messageIdList(
-  messages: readonly CheckpointMessage[] | readonly string[],
-): string[] {
-  return messages.map((entry) =>
-    typeof entry === "string" ? entry : entry.id,
-  );
-}
+export type CheckpointMessage = { id: string; type: string };
 
 export function nextMessageIdAfterCheckpoint(
-  messages: readonly CheckpointMessage[] | readonly string[],
+  messages: readonly CheckpointMessage[],
   checkpointId: string,
 ): string | undefined {
-  const ids = messageIdList(messages);
-  const types =
-    Array.isArray(messages) &&
-    messages.length > 0 &&
-    typeof messages[0] !== "string"
-      ? (messages as readonly CheckpointMessage[]).map((entry) => entry.type)
-      : undefined;
-  const index = ids.indexOf(checkpointId);
+  const index = messages.findIndex((message) => message.id === checkpointId);
   if (index === -1) return undefined;
-  // When types are known and the checkpoint is a user message, skip to the
-  // next user message so the retained turn keeps its assistant reply.
-  if (types) {
-    for (let i = index + 1; i < ids.length; i++) {
-      if (types[i] === "user") return ids[i];
-    }
-    return undefined;
+  // Skip to the next user message so the retained turn keeps its assistant
+  // reply.
+  for (let i = index + 1; i < messages.length; i++) {
+    if (messages[i].type === "user") return messages[i].id;
   }
-  return index + 1 < ids.length ? ids[index + 1] : undefined;
+  return undefined;
 }
 
 /**
@@ -253,15 +228,17 @@ export function nextMessageIdAfterCheckpoint(
  * stripped, so a wrong field silently forks the tip.)
  */
 export function forkBoundaryRetainingThrough(
-  messages: readonly CheckpointMessage[] | readonly string[],
+  messages: readonly CheckpointMessage[],
   checkpointId?: string,
 ): { before?: string } {
   if (!checkpointId) return {};
-  const ids = messageIdList(messages);
   const next = nextMessageIdAfterCheckpoint(messages, checkpointId);
   // Unknown checkpoint: fall back to a before-boundary on the given ID so
   // OpenCode surfaces MessageNotFound instead of silently forking the tip.
-  if (next === undefined && !ids.includes(checkpointId)) {
+  if (
+    next === undefined &&
+    !messages.some((message) => message.id === checkpointId)
+  ) {
     return { before: checkpointId };
   }
   if (next === undefined) return {};
@@ -280,15 +257,16 @@ export function steerAcceptedDelta(
 }
 
 export function revertTargetRetainingThrough(
-  messages: readonly CheckpointMessage[] | readonly string[],
+  messages: readonly CheckpointMessage[],
   checkpointId: string,
 ): string | undefined {
-  const ids = messageIdList(messages);
   const next = nextMessageIdAfterCheckpoint(messages, checkpointId);
   // Unknown checkpoint: fall back to the given ID (before-semantics) so the
   // server error is explicit. Tip checkpoint: nothing to truncate.
   if (next === undefined) {
-    return ids.includes(checkpointId) ? undefined : checkpointId;
+    return messages.some((message) => message.id === checkpointId)
+      ? undefined
+      : checkpointId;
   }
   return next;
 }

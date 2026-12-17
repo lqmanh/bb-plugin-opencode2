@@ -72,7 +72,6 @@ function optionalArray(root: Node, name: string): Node | undefined {
 }
 
 function pluginEntry(value: unknown): PluginEntry | undefined {
-  if (typeof value === "string") return value ? { package: value } : undefined;
   if (!isRecord(value)) return undefined;
   const packageSpec = value.package;
   if (typeof packageSpec !== "string" || !packageSpec) return undefined;
@@ -84,14 +83,15 @@ function pluginEntry(value: unknown): PluginEntry | undefined {
   };
 }
 
-function matchingPluginEntries(array: Node, matches: PluginMatcher) {
-  return (array.children ?? []).flatMap((node, index) => {
+function findPluginEntry(array: Node, matches: PluginMatcher) {
+  for (const [index, node] of (array.children ?? []).entries()) {
     const value = pluginEntry(getNodeValue(node));
-    return value && matches(value.package) ? [{ index, value }] : [];
-  });
+    if (value && matches(value.package)) return { index, value };
+  }
+  return undefined;
 }
 
-/** Read the first matching plugin entry without writing the config. */
+/** Read the matching plugin object entry without writing the config. */
 export async function readPluginEntry(
   path: string,
   matches: PluginMatcher,
@@ -99,7 +99,7 @@ export async function readPluginEntry(
   const { text } = await readConfig(path);
   const plugins = requiredArray(parseDocument(text), "plugins");
   if (!plugins) return undefined;
-  return matchingPluginEntries(plugins, matches)[0]?.value;
+  return findPluginEntry(plugins, matches)?.value;
 }
 
 function samePluginEntry(left: PluginEntry, right: PluginEntry): boolean {
@@ -172,18 +172,6 @@ function removeArrayElement(text: string, array: Node, index: number): string {
   return text.slice(0, start) + text.slice(end);
 }
 
-function removeArrayValues(
-  text: string,
-  array: Node,
-  indices: readonly number[],
-): string {
-  let next = text;
-  for (const index of [...indices].sort((left, right) => right - left)) {
-    next = removeArrayElement(next, array, index);
-  }
-  return next;
-}
-
 /** Insert the rule; returns the new text, or undefined when unchanged. */
 export function addBbToolsRule(text: string): string | undefined {
   const root = parseDocument(text);
@@ -200,8 +188,8 @@ export function addBbToolsRule(text: string): string | undefined {
 }
 
 /**
- * Replace every entry matching `matches`, including string entries from older
- * versions of this plugin and hand-written objects, with one object entry.
+ * Ensure the matching plugin object entry, replacing it when it differs or
+ * appending it when missing.
  */
 export function upsertPluginEntry(
   text: string,
@@ -212,41 +200,24 @@ export function upsertPluginEntry(
   const plugins = requiredArray(root, "plugins");
   if (!plugins) return editConfig(text, ["plugins"], [entry]);
 
-  const matchesEntries = matchingPluginEntries(plugins, matches);
-  if (matchesEntries.length === 1) {
-    const [{ index, value }] = matchesEntries;
-    return samePluginEntry(value, entry)
-      ? undefined
-      : editConfig(text, [...getNodePath(plugins), index], entry);
-  }
-  if (matchesEntries.length === 0)
-    return appendArrayValue(text, plugins, entry);
-
-  const next = removeArrayValues(
-    text,
-    plugins,
-    matchesEntries.map(({ index }) => index),
-  );
-  const nextPlugins = requiredArray(parseDocument(next), "plugins");
-  if (!nextPlugins) throw new Error("OpenCode config lost its plugins array");
-  return appendArrayValue(next, nextPlugins, entry);
+  const match = findPluginEntry(plugins, matches);
+  if (!match) return appendArrayValue(text, plugins, entry);
+  return samePluginEntry(match.value, entry)
+    ? undefined
+    : editConfig(text, [...getNodePath(plugins), match.index], entry);
 }
 
-/** Remove every plugin entry whose package matches `matches`. */
-export function removePluginEntries(
+/** Remove the matching plugin object entry; other plugins stay untouched. */
+export function removePluginEntry(
   text: string,
   matches: PluginMatcher,
 ): string | undefined {
   const root = parseDocument(text);
   const plugins = optionalArray(root, "plugins");
   if (!plugins) return undefined;
-  const matchesEntries = matchingPluginEntries(plugins, matches);
-  if (matchesEntries.length === 0) return undefined;
-  return removeArrayValues(
-    text,
-    plugins,
-    matchesEntries.map(({ index }) => index),
-  );
+  const match = findPluginEntry(plugins, matches);
+  if (!match) return undefined;
+  return removeArrayElement(text, plugins, match.index);
 }
 
 let configQueue: Promise<unknown> = Promise.resolve();
@@ -352,13 +323,13 @@ export async function ensurePluginEntry(
   return changed ? "changed" : "unchanged";
 }
 
-/** Remove matching plugin entries; writes only when the file changes. */
-export async function removePluginEntriesFromConfig(
+/** Remove the matching plugin entry; writes only when the file changes. */
+export async function removePluginEntryFromConfig(
   path: string,
   matches: PluginMatcher,
 ): Promise<"removed" | "unchanged"> {
   const removed = await updateConfig(path, (text) =>
-    removePluginEntries(text, matches),
+    removePluginEntry(text, matches),
   );
   return removed ? "removed" : "unchanged";
 }

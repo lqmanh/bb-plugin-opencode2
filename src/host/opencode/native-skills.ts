@@ -90,18 +90,10 @@ export function isBbSkillsPluginPackage(packageSpec: string): boolean {
   if (markerIndex < 0) return false;
   const pathTail = spec.slice(markerIndex + pathMarker.length);
   if (pathTail && !pathTail.startsWith("/")) return false;
-  if (
+  return (
     spec.startsWith(`${BB_SKILLS_REPOSITORY}#`) ||
     spec.startsWith(`${BB_SKILLS_REPOSITORY}::`)
-  )
-    return true;
-  const repository = BB_SKILLS_REPOSITORY.replace(/^github:/u, "");
-  return [
-    `https://github.com/${repository}`,
-    `git+https://github.com/${repository}`,
-    `git+ssh://git@github.com/${repository}`,
-    `ssh://git@github.com/${repository}`,
-  ].some((prefix) => spec.startsWith(prefix));
+  );
 }
 
 /**

@@ -49,7 +49,6 @@ export function usageTotal(totals: UsageTotals) {
 export type InteractionContext = {
   /** Null for background tasks, which have no turn of their own. */
   providerTurnId: string | null;
-  formSessionId: string;
   background: boolean;
   abortController: AbortController;
   opened: Map<string, OpenCodeRecord>;
@@ -78,7 +77,6 @@ export type BackgroundTaskRecord = {
   interaction: InteractionContext;
   shellId?: string;
   childSessionId?: string;
-  outputFile?: string;
   /** The OpenCode job ID for an image task. */
   jobId?: string;
   /** The save stem from an image tool result, without its extension. */
@@ -114,12 +112,10 @@ export type ChildSessionRecord = {
 
 export function createInteractionContext(input: {
   providerTurnId: string | null;
-  formSessionId: string;
   background: boolean;
 }): InteractionContext {
   return {
     providerTurnId: input.providerTurnId,
-    formSessionId: input.formSessionId,
     background: input.background,
     abortController: new AbortController(),
     opened: new Map(),
@@ -165,14 +161,10 @@ export type ActiveTurn = {
   lastStepTokens?: OpenCodeRecord;
 };
 
-export function createActiveTurn(
-  providerTurnId: string | null,
-  formSessionId: string,
-): ActiveTurn {
+export function createActiveTurn(providerTurnId: string | null): ActiveTurn {
   return {
     interaction: createInteractionContext({
       providerTurnId,
-      formSessionId,
       background: false,
     }),
     startedAt: Date.now(),
@@ -183,8 +175,8 @@ export function createActiveTurn(
 }
 
 /** A run OpenCode woke without a BB prompt, such as a subagent report. */
-export function createProviderTurn(formSessionId: string): ActiveTurn {
-  return { ...createActiveTurn(null, formSessionId), promptDelivered: true };
+export function createProviderTurn(): ActiveTurn {
+  return { ...createActiveTurn(null), promptDelivered: true };
 }
 
 export type SessionState = {
@@ -219,17 +211,15 @@ export type SessionState = {
   publishedAgentOptions?: string;
   /** The title this bridge just set, so its rename event is not echoed back. */
   expectedTitle?: string;
-  /** Set when OpenCode deleted, moved, or archived the session. */
-  terminalError?: string;
-  /** Why the session stopped being usable, without comparing `terminalError`. */
-  terminalKind?: SessionTerminalKind;
+  /** Why the session stopped being usable, and what to tell the user. */
+  terminal?: { kind: SessionTerminalKind; message: string };
   /** True while this plugin is removing the OpenCode session. */
   closing?: boolean;
   usage: UsageTotals;
   /** Parent session cost in USD. Child cost is kept in the router registry. */
   usageCost?: number;
   /** Parent-only last step, used for late child usage after a turn closes. */
-  lastUsage?: { tokens: UsageTotals; used: number };
+  lastUsage?: UsageTotals;
   /** OpenCode background shells and subagents shown as BB task rows. */
   backgroundTasks: Map<string, BackgroundTaskRecord>;
   /** Completions that arrived before their task row was registered. */

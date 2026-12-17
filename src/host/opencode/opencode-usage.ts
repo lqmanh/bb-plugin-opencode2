@@ -16,8 +16,8 @@ import { isPluginDirSpec, lookupPlugin } from "./plugin-lookup.ts";
 const USAGE_RPC_ID = "opencode-usage";
 // OpenCode answers an unregistered RPC ID with RpcError type "rpc.unavailable".
 const RPC_NOT_REGISTERED = "rpc.unavailable";
-// OpenCode 2.2.7 stopped waiting for plugins in request handlers, so the first
-// RPC after a Location boots can be unavailable for about a second. After the
+// OpenCode does not wait for plugins in request handlers, so the first RPC
+// after a Location boots can be unavailable for about a second. After the
 // retries run out, later calls for that cwd skip retries for 5 minutes or until
 // an RPC succeeds.
 const USAGE_RPC_RETRIES = 5;

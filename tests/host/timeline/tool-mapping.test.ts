@@ -102,13 +102,13 @@ test("projects provider failures as a visible error followed by a failed turn bo
 
 test("maps OpenCode file reads to BB's native read row", () => {
   assert.equal(
-    toolRow("read", { filePath: "README.md" }, "/repo").item.type,
+    toolRow("read", { path: "README.md" }, "/repo").item.type,
     "fileRead",
   );
 });
 
 test("maps a read of a directory to BB's native file-list row", () => {
-  assert.equal(toolRow("read", { filePath: "." }, "/tmp").item.type, "search");
+  assert.equal(toolRow("read", { path: "." }, "/tmp").item.type, "search");
 });
 
 test("maps OpenCode searches and commands to native BB rows", () => {
@@ -129,17 +129,15 @@ test("extracts touched files from write/edit/patch inputs", () => {
     touchedPaths("write", { path: "/tmp/a.txt", content: "hi" }),
     ["/tmp/a.txt"],
   );
-  assert.deepEqual(touchedPaths("edit", { filePath: "src/b.ts" }), [
-    "src/b.ts",
-  ]);
+  assert.deepEqual(touchedPaths("edit", { path: "src/b.ts" }), ["src/b.ts"]);
   assert.deepEqual(
-    touchedPaths("apply_patch", {
+    touchedPaths("patch", {
       patchText: "*** Update File: src/a.ts\n*** Add File: src/b.ts\n",
     }),
     ["src/a.ts", "src/b.ts"],
   );
-  assert.deepEqual(touchedPaths("read", { filePath: "README.md" }), []);
-  assert.deepEqual(touchedPaths("bash", { command: "ls" }), []);
+  assert.deepEqual(touchedPaths("read", { path: "README.md" }), []);
+  assert.deepEqual(touchedPaths("shell", { command: "ls" }), []);
 });
 
 test("leaves prompts unchanged and surfaces the subagent warning on failure", () => {
@@ -163,16 +161,16 @@ test("leaves prompts unchanged and surfaces the subagent warning on failure", ()
     toolFailureError("subagent", true, undefined),
     /Native subagents/,
   );
-  assert.equal(toolFailureError("bash", true, "boom"), "boom");
+  assert.equal(toolFailureError("shell", true, "boom"), "boom");
 });
 
 test("maps every BB permission mode to the matching OpenCode reply behavior", () => {
   assert.equal(
-    automaticPermissionReply("accept-edits", false, "bash"),
+    automaticPermissionReply("accept-edits", false, "shell"),
     undefined,
   );
-  assert.equal(automaticPermissionReply("auto", false, "bash"), "once");
-  assert.equal(automaticPermissionReply("full", false, "bash"), "always");
+  assert.equal(automaticPermissionReply("auto", false, "shell"), "once");
+  assert.equal(automaticPermissionReply("full", false, "shell"), "always");
   assert.equal(approvalPermissionReply("allow_once"), "once");
   assert.equal(approvalPermissionReply("allow_for_session"), "always");
   assert.equal(approvalPermissionReply("deny"), "reject");
@@ -319,36 +317,36 @@ test("constructs a complete BB compaction turn", () => {
 });
 
 test("retains through a checkpoint by acting on the following turn", () => {
-  const ids = ["msg_1", "msg_2", "msg_3", "msg_4"];
-  assert.equal(nextMessageIdAfterCheckpoint(ids, "msg_1"), "msg_2");
-  assert.equal(nextMessageIdAfterCheckpoint(ids, "msg_4"), undefined);
-  assert.equal(nextMessageIdAfterCheckpoint(ids, "msg_missing"), undefined);
-  assert.deepEqual(forkBoundaryRetainingThrough(ids, "msg_1"), {
-    before: "msg_2",
-  });
-  assert.deepEqual(forkBoundaryRetainingThrough(ids, "msg_4"), {});
-  assert.deepEqual(forkBoundaryRetainingThrough(ids, undefined), {});
-  assert.deepEqual(forkBoundaryRetainingThrough(ids, "msg_missing"), {
-    before: "msg_missing",
-  });
-  assert.equal(revertTargetRetainingThrough(ids, "msg_1"), "msg_2");
-  assert.equal(revertTargetRetainingThrough(ids, "msg_4"), undefined);
-  assert.equal(revertTargetRetainingThrough(ids, "msg_missing"), "msg_missing");
-
-  // User checkpoints retain the whole turn, including the assistant reply.
-  const turnMessages = [
+  const messages = [
     { id: "msg_u1", type: "user" },
     { id: "msg_a1", type: "assistant" },
     { id: "msg_u2", type: "user" },
     { id: "msg_a2", type: "assistant" },
   ];
-  assert.equal(nextMessageIdAfterCheckpoint(turnMessages, "msg_u1"), "msg_u2");
-  assert.deepEqual(forkBoundaryRetainingThrough(turnMessages, "msg_u1"), {
+  // User checkpoints retain the whole turn, including the assistant reply.
+  assert.equal(nextMessageIdAfterCheckpoint(messages, "msg_u1"), "msg_u2");
+  assert.equal(nextMessageIdAfterCheckpoint(messages, "msg_u2"), undefined);
+  assert.equal(nextMessageIdAfterCheckpoint(messages, "msg_a2"), undefined);
+  assert.equal(
+    nextMessageIdAfterCheckpoint(messages, "msg_missing"),
+    undefined,
+  );
+  assert.deepEqual(forkBoundaryRetainingThrough(messages, "msg_u1"), {
     before: "msg_u2",
   });
-  assert.equal(revertTargetRetainingThrough(turnMessages, "msg_u1"), "msg_u2");
-  assert.deepEqual(forkBoundaryRetainingThrough(turnMessages, "msg_u2"), {});
-  assert.equal(revertTargetRetainingThrough(turnMessages, "msg_u2"), undefined);
+  assert.deepEqual(forkBoundaryRetainingThrough(messages, "msg_u2"), {});
+  assert.deepEqual(forkBoundaryRetainingThrough(messages, "msg_a2"), {});
+  assert.deepEqual(forkBoundaryRetainingThrough(messages, undefined), {});
+  assert.deepEqual(forkBoundaryRetainingThrough(messages, "msg_missing"), {
+    before: "msg_missing",
+  });
+  assert.equal(revertTargetRetainingThrough(messages, "msg_u1"), "msg_u2");
+  assert.equal(revertTargetRetainingThrough(messages, "msg_u2"), undefined);
+  assert.equal(revertTargetRetainingThrough(messages, "msg_a2"), undefined);
+  assert.equal(
+    revertTargetRetainingThrough(messages, "msg_missing"),
+    "msg_missing",
+  );
 });
 
 test("confirms steered input so BB clears Steer pending", () => {
@@ -362,8 +360,8 @@ test("confirms steered input so BB clears Steer pending", () => {
 test("maps background shells and subagents to visible task rows", () => {
   const shell = backgroundTaskItem({
     familyId: backgroundTaskKey("call_shell"),
-    taskType: backgroundTaskTaskType("bash"),
-    description: backgroundTaskDescription("bash", { command: "npm test" }),
+    taskType: backgroundTaskTaskType("shell"),
+    description: backgroundTaskDescription("shell", { command: "npm test" }),
     outputFile: "/tmp/shell.out",
   });
   assert.deepEqual(shell, {
@@ -410,9 +408,7 @@ test("parses background completion reports", () => {
     }),
     {
       kind: "shell",
-      id: "job_1",
-      shellId: "shell_1",
-      jobId: "job_1",
+      id: "shell_1",
       state: "completed",
       text: "ok",
       exit: 0,
@@ -427,7 +423,6 @@ test("parses background completion reports", () => {
     {
       kind: "subagent",
       id: "ses_child",
-      childId: "ses_child",
       state: "error",
       text: "boom",
     },
@@ -445,7 +440,6 @@ test("parses background completion reports", () => {
     {
       kind: "subagent",
       id: "ses_child",
-      childId: "ses_child",
       state: "running",
       text: "started",
     },
@@ -464,7 +458,6 @@ test("parses background completion reports", () => {
     {
       kind: "subagent",
       id: "ses_child",
-      childId: "ses_child",
       state: "completed",
       text: `The shell said:\n${shellText}`,
     },
@@ -510,7 +503,6 @@ test("parses image generation completion reports", () => {
       {
         kind: "image",
         id: "image_1",
-        jobId: "image_1",
         state: "completed",
         text: body,
         paths,
@@ -532,7 +524,6 @@ test("parses image generation completion reports", () => {
     {
       kind: "image",
       id: "image_2",
-      jobId: "image_2",
       state: "error",
       text: "Image request failed for /tmp/dog: rate limited",
       stem: "/tmp/dog",

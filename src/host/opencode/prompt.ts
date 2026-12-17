@@ -63,7 +63,7 @@ export function permissionReplyBody(decision: OpenCodePermissionReply) {
 }
 
 export const SUBAGENT_DISABLED_TOOL_ERROR =
-  "[bb] Native subagents (task tool) are disabled in this BB thread. Do all work directly in this session with your other tools instead of delegating.";
+  "[bb] Native subagents (subagent tool) are disabled in this BB thread. Do all work directly in this session with your other tools instead of delegating.";
 
 export function subagentDisabledToolError(underlying?: unknown): string {
   const detail =

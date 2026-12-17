@@ -25,120 +25,97 @@ test("translates current OpenCode v2 text, reasoning, tool, and terminal events"
       contextWindow: 1000,
     },
   });
-
-  await event("session.text.started", {
-    assistantMessageID: "msg-assistant",
-    ordinal: 0,
-  });
-  await event("session.text.delta", {
-    assistantMessageID: "msg-assistant",
-    ordinal: 0,
-    delta: "Hello",
-  });
-  await event("session.text.ended", {
-    assistantMessageID: "msg-assistant",
-    ordinal: 0,
-    text: "Hello",
-  });
-  await event("session.text.started", {
-    assistantMessageID: "msg-assistant",
-    ordinal: 1,
-  });
-  await event("session.text.ended", {
-    assistantMessageID: "msg-assistant",
-    ordinal: 1,
-    text: "Again",
-  });
-  await event("session.reasoning.started", {
-    assistantMessageID: "msg-assistant",
-    ordinal: 0,
-    state: {},
-  });
-  await event("session.reasoning.delta", {
-    assistantMessageID: "msg-assistant",
-    ordinal: 0,
-    delta: "Think",
-  });
-  await event("session.reasoning.ended", {
-    assistantMessageID: "msg-assistant",
-    ordinal: 0,
-    text: "Think",
-    state: {},
-  });
-  await event("session.tool.input.started", {
-    assistantMessageID: "msg-assistant",
-    id: "tool-1",
-    name: "bash",
-  });
-  await event("session.tool.input.ended", {
-    assistantMessageID: "msg-assistant",
-    id: "tool-1",
-    text: JSON.stringify({ command: "printf ok" }),
-  });
-  await event("session.tool.called", {
-    assistantMessageID: "msg-assistant",
-    id: "tool-1",
-    input: { command: "printf ok" },
-    executed: true,
-    state: {},
-  });
-  await event("session.tool.success", {
-    assistantMessageID: "msg-assistant",
-    id: "tool-1",
-    content: [{ type: "text", text: "ok" }],
-    metadata: {},
-  });
-  await event("session.step.ended", {
-    assistantMessageID: "msg-assistant",
-    finish: "stop",
-    tokens: {
-      input: 3,
-      output: 2,
-      reasoning: 1,
-      cache: { read: 4, write: 5 },
-    },
-  });
-  // OpenCode follows each step with the session's cumulative totals.
-  await event("session.usage.updated", {
-    cost: 1.25,
-    tokens: {
-      input: 30,
-      output: 20,
-      reasoning: 10,
-      cache: { read: 40, write: 50 },
-    },
-  });
-  await event("session.execution.succeeded", {});
+  const assistant = { assistantMessageID: "msg-assistant" };
+  const events: Array<[string, OpenCodeRecord]> = [
+    ["session.text.started", { ...assistant, ordinal: 0 }],
+    ["session.text.delta", { ...assistant, ordinal: 0, delta: "Hello" }],
+    ["session.text.ended", { ...assistant, ordinal: 0, text: "Hello" }],
+    ["session.text.started", { ...assistant, ordinal: 1 }],
+    ["session.text.ended", { ...assistant, ordinal: 1, text: "Again" }],
+    ["session.reasoning.started", { ...assistant, ordinal: 0, state: {} }],
+    ["session.reasoning.delta", { ...assistant, ordinal: 0, delta: "Think" }],
+    [
+      "session.reasoning.ended",
+      { ...assistant, ordinal: 0, text: "Think", state: {} },
+    ],
+    [
+      "session.tool.input.started",
+      { ...assistant, id: "tool-1", name: "shell" },
+    ],
+    [
+      "session.tool.input.ended",
+      {
+        ...assistant,
+        id: "tool-1",
+        text: JSON.stringify({ command: "printf ok" }),
+      },
+    ],
+    [
+      "session.tool.called",
+      {
+        ...assistant,
+        id: "tool-1",
+        input: { command: "printf ok" },
+        executed: true,
+        state: {},
+      },
+    ],
+    [
+      "session.tool.success",
+      {
+        ...assistant,
+        id: "tool-1",
+        content: [{ type: "text", text: "ok" }],
+        metadata: {},
+      },
+    ],
+    [
+      "session.step.ended",
+      {
+        ...assistant,
+        finish: "stop",
+        tokens: {
+          input: 3,
+          output: 2,
+          reasoning: 1,
+          cache: { read: 4, write: 5 },
+        },
+      },
+    ],
+    // OpenCode follows each step with the session's cumulative totals.
+    [
+      "session.usage.updated",
+      {
+        cost: 1.25,
+        tokens: {
+          input: 30,
+          output: 20,
+          reasoning: 10,
+          cache: { read: 40, write: 50 },
+        },
+      },
+    ],
+    ["session.execution.succeeded", {}],
+  ];
+  for (const [type, data] of events) await event(type, data);
 
   const openedKeys = emitted
     .filter((delta) => delta.kind === "item.open")
     .map((delta) => delta.key as { providerItemId: string; channel: string });
-  assert.ok(
-    openedKeys.some(
-      (key) =>
-        key.providerItemId === "text:msg-assistant:0" &&
-        key.channel === "agentMessage",
-    ),
-  );
-  assert.ok(
-    openedKeys.some(
-      (key) =>
-        key.providerItemId === "text:msg-assistant:1" &&
-        key.channel === "agentMessage",
-    ),
-  );
-  assert.ok(
-    openedKeys.some(
-      (key) =>
-        key.providerItemId === "reasoning:msg-assistant:0" &&
-        key.channel === "reasoningText",
-    ),
-  );
-  assert.ok(
-    openedKeys.some(
-      (key) => key.providerItemId === "tool-1" && key.channel === "tool",
-    ),
-  );
+  for (const [providerItemId, channel] of [
+    ["text:msg-assistant:0", "agentMessage"],
+    ["text:msg-assistant:1", "agentMessage"],
+    ["reasoning:msg-assistant:0", "reasoningText"],
+    ["tool-1", "tool"],
+  ] as const) {
+    assert.ok(
+      openedKeys.some(
+        (key) =>
+          key.providerItemId === providerItemId && key.channel === channel,
+      ),
+      `${providerItemId} (${channel})`,
+    );
+  }
   assert.equal(
     new Set(openedKeys.map((key) => JSON.stringify(key))).size,
     openedKeys.length,
@@ -238,7 +215,6 @@ test("keeps a subagent's work out of the parent turn", async () => {
 
 test("opens a BB turn for a run woken by a report", async () => {
   const { emitted, event, router, session } = sessionFixture(emptyApi);
-
   await router.finish(session, "completed");
   const before = emitted.length;
 
@@ -246,18 +222,11 @@ test("opens a BB turn for a run woken by a report", async () => {
   await event("session.execution.started");
   assert.equal(session.active?.interaction.providerTurnId, null);
   assert.equal(session.pendingReportIds?.has("msg_report"), true);
-
   await event("session.inbox.delivered", { inboxID: "msg_report" });
   assert.equal(session.pendingReportIds?.has("msg_report"), false);
-
   await event("session.text.started", {
     assistantMessageID: "msg_report",
     ordinal: 0,
-  });
-  await event("session.text.delta", {
-    assistantMessageID: "msg_report",
-    ordinal: 0,
-    delta: "Answer",
   });
   await event("session.text.ended", {
     assistantMessageID: "msg_report",
@@ -286,33 +255,30 @@ test("opens a BB turn for a run woken by a report", async () => {
   assert.equal(session.active, undefined);
 });
 
-test("does not open a turn for a report settled in the active turn", async (t) => {
+test("does not open a turn for a report settled in the active turn", async () => {
   for (const eventType of [
     "session.inbox.delivered",
     "session.inbox.cancelled",
   ] as const) {
-    await t.test(eventType, async () => {
-      const { emitted, event, router, session } = sessionFixture(emptyApi);
+    const { emitted, event, router, session } = sessionFixture(emptyApi);
+    await subagentReport(event, { inboxId: "msg_report" });
+    await event(eventType, { inboxID: "msg_report" });
+    await router.finish(session, "completed");
+    const before = emitted.length;
+    await event("session.execution.started");
 
-      await subagentReport(event, { inboxId: "msg_report" });
-      await event(eventType, { inboxID: "msg_report" });
-      await router.finish(session, "completed");
-      const before = emitted.length;
-      await event("session.execution.started");
-
-      assert.equal(session.pendingReportIds?.has("msg_report"), false);
-      assert.equal(session.active, undefined);
-      assert.equal(
-        emitted.slice(before).some((delta) => delta.kind === "turn.open"),
-        false,
-      );
-    });
+    assert.equal(session.pendingReportIds?.has("msg_report"), false, eventType);
+    assert.equal(session.active, undefined, eventType);
+    assert.equal(
+      emitted.slice(before).some((delta) => delta.kind === "turn.open"),
+      false,
+      eventType,
+    );
   }
 });
 
 test("opens a turn for a report still pending when the previous turn ends", async () => {
   const { emitted, event, router, session } = sessionFixture(emptyApi);
-
   await subagentReport(event, { inboxId: "msg_late" });
   assert.equal(session.pendingReportIds?.has("msg_late"), true);
   await router.finish(session, "completed");
@@ -324,7 +290,6 @@ test("opens a turn for a report still pending when the previous turn ends", asyn
     emitted.slice(before).some((delta) => delta.kind === "turn.open"),
     true,
   );
-
   await event("session.inbox.delivered", { inboxID: "msg_late" });
   await event("session.execution.succeeded");
   assert.equal(session.pendingReportIds?.has("msg_late"), false);
@@ -333,7 +298,6 @@ test("opens a turn for a report still pending when the previous turn ends", asyn
 
 test("suppresses a report-woken turn after Stop", async () => {
   const { emitted, event, lookup, router, session } = sessionFixture(emptyApi);
-
   session.suppressReportWake = true;
   await subagentReport(event, {
     inboxId: "msg_stopped",
@@ -360,9 +324,9 @@ test("suppresses a report-woken turn after Stop", async () => {
   );
 });
 
-test("emits the session diff as turn.diff before the boundary", async () => {
+test("emits the turn diff once before the boundary and write rows without patches", async () => {
   const patch = "--- a.txt\n+++ a.txt\n@@ -1 +1 @@\n-two\n+TWO\n";
-  let input: OpenCodeRecord | undefined;
+  const diffs: OpenCodeRecord[] = [];
   const { emitted, event } = sessionWithTurnDiff(
     [
       {
@@ -373,62 +337,26 @@ test("emits the session diff as turn.diff before the boundary", async () => {
         status: "modified",
       },
     ],
-    (value) => {
-      input = value;
-    },
+    (input) => diffs.push(input),
   );
-  await event("session.execution.succeeded", {});
-  assert.deepEqual(input, {
-    sessionID: "ses_1",
-    from: "msg_user",
-    context: 3,
-  });
-  const kinds = emitted.map((delta) => delta.kind);
-  const diffIndex = kinds.indexOf("turn.diff");
-  assert.ok(diffIndex >= 0 && diffIndex < kinds.indexOf("turn.boundary"));
-  assert.equal(emitted[diffIndex].diff, patch);
-
-  // An empty diff still ends the turn with a boundary.
-  const empty = sessionWithTurnDiff([]);
-  await empty.event("session.execution.succeeded", {});
-  const emptyKinds = empty.emitted.map((delta) => delta.kind);
-  assert.equal(emptyKinds.includes("turn.diff"), false);
-  assert.equal(emptyKinds.includes("turn.boundary"), true);
-});
-
-test("emits write rows without patches and reads the turn diff once", async () => {
-  const patch = "--- a.txt\n+++ a.txt\n@@ -1 +1 @@\n-two\n+TWO\n";
-  let diffCalls = 0;
-  const { emitted, event } = sessionWithTurnDiff(
-    [
-      {
-        file: "a.txt",
-        patch,
-        additions: 1,
-        deletions: 1,
-        status: "modified",
-      },
-    ],
-    () => {
-      diffCalls += 1;
-    },
-  );
-  for (const [id, filePath] of [
+  for (const [id, path] of [
     ["call_a", "a.txt"],
     ["call_b", "notes.txt"],
   ] as const) {
     await event("session.tool.input.started", { id, name: "write" });
-    await event("session.tool.called", { id, input: { filePath } });
+    await event("session.tool.called", { id, input: { path } });
     await event("session.tool.success", {
       id,
       content: [{ type: "text", text: "Wrote file" }],
       metadata: {},
     });
   }
-  assert.equal(diffCalls, 0);
+  assert.equal(diffs.length, 0);
 
   await event("session.execution.succeeded", {});
-  assert.equal(diffCalls, 1);
+  assert.deepEqual(diffs, [
+    { sessionID: "ses_1", from: "msg_user", context: 3 },
+  ]);
   const changes = emitted
     .filter(
       (delta) =>
@@ -442,8 +370,17 @@ test("emits write rows without patches and reads the turn diff once", async () =
       ["notes.txt", undefined],
     ],
   );
-  const turnDiff = emitted.find((delta) => delta.kind === "turn.diff");
-  assert.equal(turnDiff?.diff, patch);
+  const kinds = emitted.map((delta) => delta.kind);
+  const diffIndex = kinds.indexOf("turn.diff");
+  assert.ok(diffIndex >= 0 && diffIndex < kinds.indexOf("turn.boundary"));
+  assert.equal(emitted[diffIndex].diff, patch);
+
+  // An empty diff still ends the turn with a boundary.
+  const empty = sessionWithTurnDiff([]);
+  await empty.event("session.execution.succeeded", {});
+  const emptyKinds = empty.emitted.map((delta) => delta.kind);
+  assert.equal(emptyKinds.includes("turn.diff"), false);
+  assert.equal(emptyKinds.includes("turn.boundary"), true);
 });
 
 test("ignores terminal events from earlier work until the turn's prompt is delivered", async () => {
@@ -474,7 +411,7 @@ test("shows a Code Mode execute as one code row without nested rows", async () =
   const { emitted, event: send } = sessionFixture(emptyApi);
   const event = (type: string, data: OpenCodeRecord) =>
     send(type, { id: "call_exec", ...data });
-  // Shapes recorded from OpenCode 2.0.27 with a Code Mode MCP server.
+  // Shapes recorded from OpenCode with a Code Mode MCP server.
   const code =
     'const a = await tools.cm_echo.shout({text: "hello"});\nreturn a;';
   const call = { tool: "cm_echo.shout", input: { text: "hello" } };
@@ -527,25 +464,6 @@ test("adopts a command's inbox message as the turn checkpoint", async () => {
   assert.equal(emitted.at(-1)?.providerCheckpointId, "msg_cmd");
 });
 
-test("fails a turn and reports a deleted OpenCode session", async () => {
-  const { notifications, notify } = notificationSink();
-  const { emitted, lookup, router, session } = sessionFixture(emptyApi, {
-    notify,
-  });
-
-  await router.handleEvent({
-    type: "session.deleted",
-    data: { sessionID: session.providerThreadId },
-  });
-
-  assert.equal(session.active, undefined);
-  assert.equal(lookup.has(session.providerThreadId), false);
-  assert.ok(emitted.some((delta) => delta.kind === "provider.error"));
-  assert.equal(notifications[0]?.method, "provider/recovery");
-  assert.equal(notifications[0]?.params.kind, "restartRecommended");
-  assert.match(session.terminalError ?? "", /deleted/);
-});
-
 test("removes dynamic tools before detaching a deleted session", async () => {
   const events: string[] = [];
   const removed: OpenCodeRecord[] = [];
@@ -578,28 +496,41 @@ test("removes dynamic tools before detaching a deleted session", async () => {
   assert.equal(lookup.has(session.providerThreadId), false);
 });
 
-test("detaches a deleted session even when MCP removal fails", async () => {
+test("fails and detaches a deleted session even when MCP removal fails", async () => {
+  const { notifications, notify } = notificationSink();
+  const plain = sessionFixture(emptyApi, { notify });
+  await plain.router.handleEvent({
+    type: "session.deleted",
+    data: { sessionID: plain.session.providerThreadId },
+  });
+  assert.equal(plain.session.active, undefined);
+  assert.equal(plain.lookup.has(plain.session.providerThreadId), false);
+  assert.ok(plain.emitted.some((delta) => delta.kind === "provider.error"));
+  assert.equal(notifications[0]?.method, "provider/recovery");
+  assert.equal(notifications[0]?.params.kind, "restartRecommended");
+  assert.match(plain.session.terminal?.message ?? "", /deleted/);
+
   const events: string[] = [];
-  const api = mcpApi(async () => {
-    events.push("remove");
-    throw new Error("server is gone");
-  });
-  const { event, lookup, session } = sessionFixture(api, {
-    onSessionGone: async () => {
-      events.push("gone");
+  const failing = sessionFixture(
+    mcpApi(async () => {
+      events.push("remove");
+      throw new Error("server is gone");
+    }),
+    {
+      onSessionGone: async () => {
+        events.push("gone");
+      },
     },
-  });
-  session.dynamicToolProxy = {
+  );
+  failing.session.dynamicToolProxy = {
     serverName: "bb_opencode2_ses_1",
     config: {} as never,
     close: () => events.push("close"),
   };
-
-  await event("session.deleted", {});
-
+  await failing.event("session.deleted", {});
   assert.deepEqual(events, ["close", "remove", "gone"]);
-  assert.equal(session.dynamicToolProxy, undefined);
-  assert.equal(lookup.has(session.providerThreadId), false);
+  assert.equal(failing.session.dynamicToolProxy, undefined);
+  assert.equal(failing.lookup.has(failing.session.providerThreadId), false);
 });
 
 test("reports an external archive and clears it on unarchive", async () => {
@@ -614,16 +545,15 @@ test("reports an external archive and clears it on unarchive", async () => {
     type: "session.archived",
     data: { sessionID: session.providerThreadId },
   });
-  assert.match(session.terminalError ?? "", /archived/);
-  assert.equal(session.terminalKind, "archived");
+  assert.match(session.terminal?.message ?? "", /archived/);
+  assert.equal(session.terminal?.kind, "archived");
   assert.equal(notifications[0]?.params.kind, "sessionArchived");
 
   await router.handleEvent({
     type: "session.unarchived",
     data: { sessionID: session.providerThreadId },
   });
-  assert.equal(session.terminalError, undefined);
-  assert.equal(session.terminalKind, undefined);
+  assert.equal(session.terminal, undefined);
 });
 
 test("ignores the provider's own session move and reports an external one", async () => {
@@ -642,7 +572,8 @@ test("ignores the provider's own session move and reports an external one", asyn
       location: { directory: `${session.cwd}/` },
     },
   });
-  assert.equal(session.terminalKind, undefined);
+  const unchanged = session.terminal;
+  assert.equal(unchanged, undefined);
   assert.equal(notifications.length, 0);
 
   await router.handleEvent({
@@ -652,8 +583,8 @@ test("ignores the provider's own session move and reports an external one", asyn
       location: { directory: "/elsewhere" },
     },
   });
-  assert.equal(session.terminalKind, "moved");
-  assert.match(session.terminalError ?? "", /elsewhere/);
+  assert.equal(session.terminal?.kind, "moved");
+  assert.match(session.terminal?.message ?? "", /elsewhere/);
   assert.equal(notifications[0]?.params.kind, "restartRecommended");
 });
 

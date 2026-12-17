@@ -58,7 +58,7 @@ that OpenCode backgrounds is closed and replaced by one task row. Fast
 completions are buffered until the shell or child ID is known; duplicate and
 late completions are ignored.
 
-OpenCode 2.4.2 runs `generate_image` inside Code Mode by default, so only its
+OpenCode runs `generate_image` inside Code Mode by default, so only its
 synthetic report reaches BB. A direct top-level call still gets a thread-scoped
 `backgroundTask` (`taskType: local_image`) that survives the spawning turn. A
 completed report adds one turn-scoped `imageGeneration` row per saved file,
@@ -77,8 +77,7 @@ Subagent tasks use `session.get`’s outcome when the child is idle for
 succeeded/failed/interrupted. Otherwise `session.active` decides: a present
 child stays open, while an absent child is re-read once and settles from a late
 outcome or as stopped. Missing child sessions settle as stopped, and other
-errors stay open. Reconciled subagent rows have no summary. There is no
-message-history fallback.
+errors stay open. Reconciled subagent rows have no summary.
 
 `session.background` backgrounds every active foreground backgroundable tool. It
 is all-or-nothing, returns no count, and is exposed as a thread menu action. The
@@ -125,8 +124,8 @@ text; other mentions keep their offsets. Unknown commands stay ordinary text.
 `session.inbox.enqueued` and uses that inbox ID as its checkpoint.
 
 `promptMode: "plan"` switches to the `plan` agent for the turn and returns to
-the previous agent afterward. Steering keeps plan mode. Edit, write, and patch
-stay denied even under full permission mode.
+the previous agent afterward. Steering keeps plan mode. File edits stay denied
+even under full permission mode.
 
 ## References
 
@@ -194,11 +193,11 @@ version. BB keeps its own caches and updates them on its own schedule.
 
 ## Cold locations
 
-Since 2.2.7, OpenCode does not wait for plugins in request handlers. A cold
-location can briefly return empty `agent.list` and `skill.list` results and
-leave plugins out of `plugin.list`; those reads are retried. The model catalog
-can also answer with the pre-config global list before the workspace config
-loads, so it is settled before the host caches it.
+OpenCode does not wait for plugins in request handlers. A cold location can
+briefly return empty `agent.list` and `skill.list` results and leave plugins out
+of `plugin.list`; those reads are retried. The model catalog can also answer
+with the pre-config global list before the workspace config loads, so it is
+settled before the host caches it.
 
 ## Native skills plugin
 
@@ -225,9 +224,9 @@ and shared ones.
 the skills plugin ([Releasing](../opencode-bb-skills/README.md#releasing)).
 OpenCode caches the install by package string, so other provider releases
 neither rewrite the config nor trigger a download. Enabling adds or replaces the
-entry, including older providers' pins, and reloads OpenCode when idle;
-disabling removes the entry and catalogs. Until OpenCode finishes downloading
-after enabling or a pin change, skill mentions use the fallback.
+entry and reloads OpenCode when idle; disabling removes the entry and catalogs.
+Until OpenCode finishes downloading after enabling or a pin change, skill
+mentions use the fallback.
 
 Limits:
 
@@ -273,8 +272,8 @@ minor releases. Used APIs have no fallback; check them on every OpenCode bump.
   primary.
 - `experimental.job.cancel`: Cancels running jobs when a thread or subagent task
   stops.
-- `experimental.session.wait`: Waits for cancelled nested subagents to settle
-  during Stop, bounded and best effort.
+- `experimental.session.wait`: Waits during Stop for cancelled nested subagents
+  and the stopped subagent itself to settle, bounded and best effort.
 
 **Excluded**
 

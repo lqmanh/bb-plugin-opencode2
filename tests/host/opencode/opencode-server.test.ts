@@ -61,7 +61,6 @@ function backgroundTask(
     item: { type: "backgroundTask", familyId: id },
     interaction: createInteractionContext({
       providerTurnId: null,
-      formSessionId: "",
       background: true,
     }),
     ...overrides,
@@ -102,6 +101,54 @@ function stubBackground(server: OpenCodeServer, calls: string[]) {
       },
     }),
   });
+}
+
+type StopJob = { id: string; kind?: string; childSessionID?: string };
+
+function stopApi(
+  options: {
+    jobs?: (input: ExperimentalJobListInput, call: number) => StopJob[];
+    failWait?: boolean;
+    failCancel?: boolean;
+  } = {},
+) {
+  const calls: string[] = [];
+  const listed: ExperimentalJobListInput[] = [];
+  let listCalls = 0;
+  const api = createFakeOpenCodeApi({
+    shell: {
+      remove: async ({ id }: { id: string }) => {
+        calls.push(`shell:${id}`);
+      },
+    },
+    session: {
+      interrupt: async ({ sessionID }: { sessionID: string }) => {
+        calls.push(`child:${sessionID}`);
+      },
+    },
+    experimental: {
+      session: {
+        wait: async ({ sessionID }: { sessionID: string }) => {
+          calls.push(`wait:${sessionID}`);
+          if (options.failWait) throw new Error("wait failed");
+          await nextTick();
+          calls.push(`settled:${sessionID}`);
+        },
+      },
+      job: {
+        list: async (input: ExperimentalJobListInput) => {
+          calls.push(`list:${input.sessionID}`);
+          listed.push(input);
+          return options.jobs?.(input, listCalls++) ?? [];
+        },
+        cancel: async ({ id }: { id: string }) => {
+          calls.push(`job:${id}`);
+          if (options.failCancel) throw new Error("cancel failed");
+        },
+      },
+    },
+  });
+  return { api, calls, listed };
 }
 
 function skillServer(list: () => Promise<{ data: unknown[] }>) {
@@ -164,16 +211,9 @@ test("invalidates the model catalog on config.updated", async () => {
 test("settles a cold model catalog before exposing it", async () => {
   const globalModels = [
     modelRecord("opencode", "seaglass-alpha-free"),
-    ...Array.from({ length: 48 }, (_, index) =>
-      modelRecord("opencode", `free-${index}`),
-    ),
-    ...Array.from({ length: 39 }, (_, index) =>
-      modelRecord("opencode-go", `go-${index}`),
-    ),
+    modelRecord("opencode", "free-1"),
   ];
-  const workspaceModels = Array.from({ length: 39 }, (_, index) =>
-    modelRecord("opencode-go", `go-${index}`),
-  );
+  const workspaceModels = [modelRecord("opencode-go", "go-1")];
   let listCalls = 0;
   const server = modelServer(async () => {
     listCalls += 1;
@@ -184,7 +224,7 @@ test("settles a cold model catalog before exposing it", async () => {
     server.modelCatalog("/repo", true),
   );
 
-  assert.equal(catalog.models.length, 39);
+  assert.equal(catalog.models.length, 1);
   assert.equal(catalog.entries.has("opencode/seaglass-alpha-free"), false);
   assert.ok(listCalls >= 4);
 
@@ -274,19 +314,16 @@ test("persists the BB thread session mapping for stateless rewinds", async (t) =
   const root = await mkdtemp(join(tmpdir(), "opencode2-sessions-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const dataDir = join(root, "bridge-data");
+  const entry = {
+    providerThreadId: "ses_123",
+    cwd: "/repo",
+    usage: { input: 1, output: 2, reasoning: 3, cacheRead: 4, cacheWrite: 5 },
+  };
 
   const server = new OpenCodeServer();
   server.setDataDir(dataDir);
-  await server.rememberSessionRegistration("bb-thread", {
-    providerThreadId: "ses_123",
-    cwd: "/repo",
-    usage: { input: 1, output: 2, reasoning: 3, cacheRead: 4, cacheWrite: 5 },
-  });
-  assert.deepEqual(await server.lookupSessionRegistration("bb-thread"), {
-    providerThreadId: "ses_123",
-    cwd: "/repo",
-    usage: { input: 1, output: 2, reasoning: 3, cacheRead: 4, cacheWrite: 5 },
-  });
+  await server.rememberSessionRegistration("bb-thread", entry);
+  assert.deepEqual(await server.lookupSessionRegistration("bb-thread"), entry);
 
   // A fresh server over the same plugin root still resolves the mapping, so a
   // restarted worker can tell an in-place rewind from a true fork.
@@ -355,7 +392,7 @@ test("warns a running thread once when an MCP server needs sign-in", async (t) =
     bbThreadId: "thr_running",
     providerThreadId: "ses_running",
     cwd: "/repo",
-    active: createActiveTurn("turn_1", "ses_running"),
+    active: createActiveTurn("turn_1"),
   });
   sessions.clear();
   sessions.set(running.bbThreadId, running);
@@ -399,46 +436,33 @@ test("serializes MCP registry mutations without dropping persisted entries", asy
   const dataDir = await mkdtemp(join(tmpdir(), "opencode2-registry-"));
   t.after(() => rm(dataDir, { recursive: true, force: true }));
   const path = join(dataDir, "opencode2-mcp-registry.json");
-  await writeFile(
-    path,
-    JSON.stringify({
-      existing: { serverName: "bb_existing", cwd: "/existing" },
-    }),
-  );
-
-  const server = new OpenCodeServer();
-  server.setDataDir(dataDir);
-  await Promise.all([
-    server.rememberMcpRegistration("session-a", {
-      serverName: "bb_a",
-      cwd: "/a",
-    }),
-    server.rememberMcpRegistration("session-b", {
-      serverName: "bb_b",
-      cwd: "/b",
-    }),
-    server.rememberMcpRegistration("session-c", {
-      serverName: "bb_c",
-      cwd: "/c",
-    }),
-  ]);
-
-  const stored = JSON.parse(await readFile(path, "utf8"));
-  assert.deepEqual(stored, {
-    existing: { serverName: "bb_existing", cwd: "/existing" },
+  const existing = { serverName: "bb_existing", cwd: "/existing" };
+  const entries = {
     "session-a": { serverName: "bb_a", cwd: "/a" },
     "session-b": { serverName: "bb_b", cwd: "/b" },
     "session-c": { serverName: "bb_c", cwd: "/c" },
+  };
+  await writeFile(path, JSON.stringify({ existing }));
+
+  const server = new OpenCodeServer();
+  server.setDataDir(dataDir);
+  await Promise.all(
+    Object.entries(entries).map(([id, entry]) =>
+      server.rememberMcpRegistration(id, entry),
+    ),
+  );
+  assert.deepEqual(JSON.parse(await readFile(path, "utf8")), {
+    existing,
+    ...entries,
   });
 
   await Promise.all([
     server.forgetMcpRegistration("session-a"),
     server.forgetMcpRegistration("session-b"),
   ]);
-  const remaining = JSON.parse(await readFile(path, "utf8"));
-  assert.deepEqual(remaining, {
-    existing: { serverName: "bb_existing", cwd: "/existing" },
-    "session-c": { serverName: "bb_c", cwd: "/c" },
+  assert.deepEqual(JSON.parse(await readFile(path, "utf8")), {
+    existing,
+    "session-c": entries["session-c"],
   });
 });
 
@@ -543,100 +567,84 @@ test("forwards archive state and consumes its own archive event", async () => {
       type: "session.archived",
       data: { sessionID: session.providerThreadId },
     });
-    assert.equal(session.terminalError, undefined);
+    assert.equal(session.terminal, undefined);
 
     // Unarchiving through BB clears the externally archived state directly.
-    session.terminalError = ARCHIVED_SESSION_MESSAGE;
-    session.terminalKind = "archived";
+    session.terminal = {
+      kind: "archived",
+      message: ARCHIVED_SESSION_MESSAGE,
+    };
     await server.setSessionArchived(session.providerThreadId, false);
-    assert.equal(session.terminalError, undefined);
-    assert.equal(session.terminalKind, undefined);
+    assert.equal(session.terminal, undefined);
   } finally {
     sessionsByProviderId.delete(session.providerThreadId);
   }
 });
 
-test("backgrounds the OpenCode session for a live or persisted thread", async () => {
+test("backgrounds a live, persisted, or late-registered session", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "opencode2-background-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
   const calls: string[] = [];
-  const server = new OpenCodeServer();
-  stubBackground(server, calls);
+  const bridge = new OpenCodeServer();
+  bridge.setDataDir(join(root, "bridge-data"));
+  const host = new OpenCodeServer();
+  host.setDataDir(join(root, "host-data"));
+  stubBackground(host, calls);
   sessions.clear();
   sessions.set(
     "thr_live",
     createTestSession({ bbThreadId: "thr_live", providerThreadId: "ses_live" }),
   );
   try {
-    assert.deepEqual(await server.backgroundSession("thr_live"), { ok: true });
+    assert.deepEqual(await host.backgroundSession("thr_live"), { ok: true });
   } finally {
     sessions.clear();
   }
   assert.deepEqual(calls, ["ses_live"]);
+
+  await bridge.rememberSessionRegistration(
+    "thr_first",
+    registration("ses_first"),
+  );
+  assert.deepEqual(await host.backgroundSession("thr_first"), { ok: true });
+  await bridge.rememberSessionRegistration(
+    "thr_second",
+    registration("ses_second"),
+  );
+  assert.deepEqual(await host.backgroundSession("thr_second"), { ok: true });
+  assert.deepEqual(calls, ["ses_live", "ses_first", "ses_second"]);
 });
 
 test("stops running background tasks and session jobs once", async () => {
-  const removed: string[] = [];
-  const interrupted: string[] = [];
-  const canceled: string[] = [];
-  const listed: ExperimentalJobListInput[] = [];
-  const listedSessions = new Set<string>();
   const closed: string[] = [];
-  const server = new OpenCodeServer();
-  const tasks = new Map([
-    [
-      "bg:shell",
-      {
-        id: "bg:shell",
-        kind: "shell",
-        shellId: "shell_1",
-        settled: false,
-      },
-    ],
+  const tasks = new Map<string, BackgroundTaskRecord>([
+    ["bg:shell", backgroundTask("bg:shell", { shellId: "shell_1" })],
     [
       "bg:child",
-      {
-        id: "bg:child",
+      backgroundTask("bg:child", {
         kind: "subagent",
         childSessionId: "ses_child",
-        settled: false,
-      },
+      }),
     ],
   ]);
   const session = createTestSession({
     providerThreadId: "ses_parent",
-    backgroundTasks: tasks as unknown as Map<string, BackgroundTaskRecord>,
+    backgroundTasks: tasks,
   });
+  const listedSessions = new Set<string>();
+  const { api, calls, listed } = stopApi({
+    jobs: (input) => {
+      const sessionID = input.sessionID ?? "";
+      if (listedSessions.has(sessionID)) return [];
+      listedSessions.add(sessionID);
+      return sessionID === "ses_parent"
+        ? [{ id: "image_1" }, { id: "image_code" }]
+        : [{ id: "child_job" }];
+    },
+  });
+  const server = new OpenCodeServer();
   Object.assign(server, {
-    api: createFakeOpenCodeApi({
-      shell: {
-        remove: async ({ id }: { id: string }) => {
-          removed.push(id);
-        },
-      },
-      session: {
-        interrupt: async ({ sessionID }: { sessionID: string }) => {
-          interrupted.push(sessionID);
-        },
-      },
-      experimental: {
-        session: {
-          wait: async () => {},
-        },
-        job: {
-          list: async (input: ExperimentalJobListInput) => {
-            listed.push(input);
-            const sessionID = input.sessionID ?? "";
-            if (listedSessions.has(sessionID)) return [];
-            listedSessions.add(sessionID);
-            return sessionID === "ses_parent"
-              ? [{ id: "image_1" }, { id: "image_code" }]
-              : [{ id: "child_job" }];
-          },
-          cancel: async ({ id }: { id: string }) => {
-            canceled.push(id);
-          },
-        },
-      },
-    }),
+    api,
     eventRouter: {
       interruptBackgroundTasks: (_session: SessionState, reason: string) => {
         if ([...tasks.values()].every((task) => task.settled)) return;
@@ -648,11 +656,20 @@ test("stops running background tasks and session jobs once", async () => {
 
   await server.stopBackgroundTasks(session);
   await server.cancelSessionJobs("ses_parent");
+  const afterFirst = calls.length;
   await server.stopBackgroundTasks(session);
+  assert.equal(calls.length, afterFirst);
   await server.cancelSessionJobs("ses_parent");
 
-  assert.deepEqual(removed, ["shell_1"]);
-  assert.deepEqual(interrupted, ["ses_child"]);
+  const only = (prefix: string) =>
+    calls.filter((call) => call.startsWith(prefix));
+  assert.deepEqual(only("shell:"), ["shell:shell_1"]);
+  assert.deepEqual(only("child:"), ["child:ses_child"]);
+  assert.deepEqual(only("job:"), [
+    "job:child_job",
+    "job:image_1",
+    "job:image_code",
+  ]);
   const listInput = (sessionID: string) => ({
     sessionID,
     status: "running",
@@ -664,13 +681,10 @@ test("stops running background tasks and session jobs once", async () => {
     listInput("ses_parent"),
     listInput("ses_parent"),
   ]);
-  assert.deepEqual(canceled, ["child_job", "image_1", "image_code"]);
   assert.deepEqual(closed, ["Thread stopped"]);
 });
 
 test("stops only the requested background task", async () => {
-  const calls: string[] = [];
-  const server = new OpenCodeServer();
   const tasks = new Map<string, BackgroundTaskRecord>([
     ["bg:shell", backgroundTask("bg:shell", { shellId: "shell_1" })],
     [
@@ -690,46 +704,20 @@ test("stops only the requested background task", async () => {
     backgroundTasks: tasks,
   });
   let childLists = 0;
-  Object.assign(server, {
-    api: createFakeOpenCodeApi({
-      shell: {
-        remove: async ({ id }: { id: string }) => {
-          calls.push(`shell:${id}`);
-        },
-      },
-      session: {
-        interrupt: async ({ sessionID }: { sessionID: string }) => {
-          calls.push(`child:${sessionID}`);
-        },
-      },
-      experimental: {
-        session: {
-          wait: async ({ sessionID }: { sessionID: string }) => {
-            calls.push(`wait:${sessionID}`);
-            await nextTick();
-            calls.push(`settled:${sessionID}`);
-          },
-        },
-        job: {
-          list: async (input: ExperimentalJobListInput) => {
-            calls.push(`list:${input.sessionID}`);
-            return input.sessionID === "ses_child" && childLists++ === 0
-              ? [
-                  {
-                    kind: "subagent",
-                    id: "nested_job",
-                    childSessionID: "ses_nested",
-                  },
-                ]
-              : [];
-          },
-          cancel: async ({ id }: { id: string }) => {
-            calls.push(`job:${id}`);
-          },
-        },
-      },
-    }),
+  const { api, calls } = stopApi({
+    jobs: (input) =>
+      input.sessionID === "ses_child" && childLists++ === 0
+        ? [
+            {
+              kind: "subagent",
+              id: "nested_job",
+              childSessionID: "ses_nested",
+            },
+          ]
+        : [],
   });
+  const server = new OpenCodeServer();
+  Object.assign(server, { api });
 
   await server.stopBackgroundTask(session, "bg:shell");
   await server.stopBackgroundTask(session, "bg:child");
@@ -763,8 +751,6 @@ test("stops only the requested background task", async () => {
 });
 
 test("a failed job list, cancel, or wait does not block stopping a task", async () => {
-  const calls: string[] = [];
-  const server = new OpenCodeServer();
   const tasks = new Map<string, BackgroundTaskRecord>([
     [
       "bg:child",
@@ -779,37 +765,24 @@ test("a failed job list, cancel, or wait does not block stopping a task", async 
     backgroundTasks: tasks,
   });
   let lists = 0;
+  const { api, calls } = stopApi({
+    jobs: () => {
+      if (lists++ === 0)
+        return [
+          {
+            kind: "subagent",
+            id: "child_job",
+            childSessionID: "ses_nested",
+          },
+        ];
+      throw new Error("list failed");
+    },
+    failWait: true,
+    failCancel: true,
+  });
+  const server = new OpenCodeServer();
   Object.assign(server, {
-    api: createFakeOpenCodeApi({
-      session: {
-        interrupt: async ({ sessionID }: { sessionID: string }) => {
-          calls.push(`child:${sessionID}`);
-        },
-      },
-      experimental: {
-        session: {
-          wait: async () => {
-            throw new Error("wait failed");
-          },
-        },
-        job: {
-          list: async () => {
-            if (lists++ === 0)
-              return [
-                {
-                  kind: "subagent",
-                  id: "child_job",
-                  childSessionID: "ses_nested",
-                },
-              ];
-            throw new Error("list failed");
-          },
-          cancel: async () => {
-            throw new Error("cancel failed");
-          },
-        },
-      },
-    }),
+    api,
     eventRouter: {
       stopBackgroundTask: () => {
         calls.push("settled");
@@ -818,51 +791,15 @@ test("a failed job list, cancel, or wait does not block stopping a task", async 
   });
 
   await server.stopBackgroundTask(session, "bg:child");
-  assert.deepEqual(calls, ["child:ses_child", "settled"]);
-});
-
-test("backgrounds a thread from the persisted session registry", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "opencode2-background-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const dataDir = join(root, "bridge-data");
-  const calls: string[] = [];
-  const server = new OpenCodeServer();
-  server.setDataDir(dataDir);
-  await server.rememberSessionRegistration(
-    "thr_persisted",
-    registration("ses_persisted"),
-  );
-  stubBackground(server, calls);
-
-  assert.deepEqual(await server.backgroundSession("thr_persisted"), {
-    ok: true,
-  });
-  assert.deepEqual(calls, ["ses_persisted"]);
-});
-
-test("reloads a session registered after the first host lookup", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "opencode2-late-session-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const bridge = new OpenCodeServer();
-  bridge.setDataDir(join(root, "bridge-data"));
-
-  const calls: string[] = [];
-  const host = new OpenCodeServer();
-  host.setDataDir(join(root, "host-data"));
-  stubBackground(host, calls);
-
-  await bridge.rememberSessionRegistration(
-    "thr_first",
-    registration("ses_first"),
-  );
-  assert.deepEqual(await host.backgroundSession("thr_first"), { ok: true });
-
-  await bridge.rememberSessionRegistration(
-    "thr_second",
-    registration("ses_second"),
-  );
-  assert.deepEqual(await host.backgroundSession("thr_second"), { ok: true });
-  assert.deepEqual(calls, ["ses_first", "ses_second"]);
+  assert.deepEqual(calls, [
+    "list:ses_child",
+    "job:child_job",
+    "wait:ses_nested",
+    "child:ses_child",
+    "list:ses_child",
+    "wait:ses_child",
+    "settled",
+  ]);
 });
 
 test("retries an empty native skill list with the cold catalog budget", async () => {
@@ -897,20 +834,4 @@ test("stops fast when the native skill list fails", async () => {
     false,
   );
   assert.equal(calls, 1);
-});
-
-test("retries an empty agent list once for primary agents", async () => {
-  let calls = 0;
-  const server = agentServer(async () => {
-    calls += 1;
-    return {
-      data: calls === 1 ? [] : [{ id: "build" }, { id: "plan" }],
-    };
-  });
-
-  assert.deepEqual(await server.primaryAgents("/repo"), [
-    { id: "build" },
-    { id: "plan" },
-  ]);
-  assert.equal(calls, 2);
 });

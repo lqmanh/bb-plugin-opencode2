@@ -35,7 +35,7 @@ export function sessionFixture(
   const session = createTestSession(overrides.session);
   const { providerTurnId, ...activeOverrides } = overrides.active ?? {};
   const active: ActiveTurn = {
-    ...createActiveTurn(providerTurnId ?? "turn-1", session.providerThreadId),
+    ...createActiveTurn(providerTurnId ?? "turn-1"),
     promptIds: new Set(["msg_user"]),
     inputDelivered: true,
     ...activeOverrides,
@@ -176,7 +176,7 @@ export async function startShellTask(
   const callId = options.callId ?? "call_shell";
   const shellId = options.shellId ?? "shell_1";
   const background = options.background ?? true;
-  await event("session.tool.input.started", { id: callId, name: "bash" });
+  await event("session.tool.input.started", { id: callId, name: "shell" });
   await event("session.tool.called", {
     id: callId,
     input: {

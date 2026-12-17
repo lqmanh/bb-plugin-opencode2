@@ -63,7 +63,7 @@ import {
   ensurePluginEntry,
   globalConfigPath,
   readPluginEntry,
-  removePluginEntriesFromConfig,
+  removePluginEntryFromConfig,
 } from "./opencode-config.ts";
 import {
   DYNAMIC_MCP_SERVER_PREFIX,
@@ -382,7 +382,7 @@ export class OpenCodeServer {
 
       await removeNativeSkillsRoot(dataDir).catch(() => {});
       const changed =
-        (await removePluginEntriesFromConfig(
+        (await removePluginEntryFromConfig(
           configPath,
           isBbSkillsPluginPackage,
         )) === "removed";
@@ -1097,10 +1097,7 @@ export class OpenCodeServer {
     }
     if (!archived) {
       const session = sessionsByProviderId.get(sessionId);
-      if (session?.terminalKind === "archived") {
-        session.terminalError = undefined;
-        session.terminalKind = undefined;
-      }
+      if (session?.terminal?.kind === "archived") session.terminal = undefined;
     }
   }
 
@@ -1411,7 +1408,8 @@ export class OpenCodeServer {
       for (const msg of pageMessages) {
         const record = inputRecord(msg);
         const id = stringValue(record.id);
-        if (id) messages.push({ id, type: stringValue(record.type) });
+        const type = stringValue(record.type);
+        if (id && type) messages.push({ id, type });
       }
       const next = stringValue(result?.cursor?.next);
       if (!next || next === cursor) break;

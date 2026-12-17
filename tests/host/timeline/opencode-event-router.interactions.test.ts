@@ -304,7 +304,7 @@ test("drops settlements from a turn abandoned without finish", async () => {
   assert.equal(active.interaction.settledForms.get("frm_reused"), "answered");
 
   // Discard the turn without finish(), then reuse the form ID in the next one.
-  const next = createActiveTurn("turn-2", "ses_1");
+  const next = createActiveTurn("turn-2");
   session.active = next;
 
   await event("form.created", {

@@ -18,8 +18,8 @@ import {
   ensureBbToolsRule,
   ensurePluginEntry,
   isBbSkillsPluginPackage,
-  removePluginEntries,
-  removePluginEntriesFromConfig,
+  removePluginEntry,
+  removePluginEntryFromConfig,
   upsertPluginEntry,
 } from "../../support/host-api.js";
 
@@ -100,7 +100,7 @@ test("writes only on change and keeps the file mode", async () => {
   assert.equal(statSync(path).mode & 0o777, 0o600);
 });
 
-const OLD_PACKAGE =
+const OTHER_PIN =
   "github:lqmanh/bb-plugin-opencode2#v1.3.0::path:opencode-bb-skills";
 const PACKAGE = bbSkillsPluginPackage();
 const ENTRY = {
@@ -141,33 +141,13 @@ test("adds a plugins key when the config has none", () => {
   assert.deepEqual(JSON.parse(added).plugins, [ENTRY]);
 });
 
-test("replaces old string, object, and duplicate opencode-bb-skills entries", () => {
-  const original = `{
-  "plugins": [
-    "${OLD_PACKAGE}",
-    "user-plugin",
-    { "package": "${OLD_PACKAGE}", "options": { "locationsDir": "/old" } },
-    { "package": "${PACKAGE}", "options": { "locationsDir": "/old" } },
-  ],
-}
-`;
-  const added = upsertPluginEntry(original, isBbSkillsPluginPackage, ENTRY);
-  assert.ok(added);
-  const parsed = parse(added) as { plugins: unknown[] };
-  assert.deepEqual(parsed.plugins, ["user-plugin", ENTRY]);
-  assert.equal(
-    upsertPluginEntry(added, isBbSkillsPluginPackage, ENTRY),
-    undefined,
-  );
-});
-
 test("parses and replaces a commented object entry", () => {
   const original = `{
   // keep this comment
   "plugins": [
-    /* old opencode-bb-skills entry */
+    /* opencode-bb-skills entry with another pin */
     {
-      "package": "${OLD_PACKAGE}", // pinned by an older version of this plugin
+      "package": "${OTHER_PIN}",
       "options": { "locationsDir": "/old/locations" },
     },
     "user-plugin",
@@ -186,34 +166,31 @@ test("parses and replaces a commented object entry", () => {
 test("removes only the opencode-bb-skills entry and leaves other plugins", () => {
   const original = `{
   "plugins": [
-    "${OLD_PACKAGE}",
+    { "package": "${OTHER_PIN}", "options": { "locationsDir": "/old" } },
     { "package": "acme", "options": { "strict": true } },
     "github:lqmanh/bb-plugin-opencode2#v1.4.0",
     "user-plugin",
   ],
 }
 `;
-  const removed = removePluginEntries(original, isBbSkillsPluginPackage);
+  const removed = removePluginEntry(original, isBbSkillsPluginPackage);
   assert.ok(removed);
   assert.doesNotMatch(removed, /opencode-bb-skills/);
   assert.match(removed, /github:lqmanh\/bb-plugin-opencode2#v1\.4\.0/);
   assert.match(removed, /acme/);
   assert.match(removed, /user-plugin/);
-  assert.equal(
-    removePluginEntries(removed, isBbSkillsPluginPackage),
-    undefined,
-  );
+  assert.equal(removePluginEntry(removed, isBbSkillsPluginPackage), undefined);
 });
 
 test("preserves comments around removed plugin entries", () => {
   const original = `{
   "plugins": [
-    "${OLD_PACKAGE}",
+    { "package": "${OTHER_PIN}", "options": { "locationsDir": "/old" } },
     /* keep next */ { "package": "acme", "options": { "strict": true } },
   ],
 }
 `;
-  const removed = removePluginEntries(original, isBbSkillsPluginPackage);
+  const removed = removePluginEntry(original, isBbSkillsPluginPackage);
   assert.ok(removed);
   assert.match(removed, /keep next/);
   assert.doesNotMatch(removed, /opencode-bb-skills/);
@@ -221,13 +198,13 @@ test("preserves comments around removed plugin entries", () => {
 
 test("replaces or removes the only plugin entry without leaving invalid JSON", () => {
   const added = upsertPluginEntry(
-    `{ "plugins": ["${OLD_PACKAGE}"] }\n`,
+    `{ "plugins": [{ "package": "${OTHER_PIN}" }] }\n`,
     isBbSkillsPluginPackage,
     ENTRY,
   );
   assert.ok(added);
   assert.deepEqual(JSON.parse(added).plugins, [ENTRY]);
-  const removed = removePluginEntries(added, isBbSkillsPluginPackage);
+  const removed = removePluginEntry(added, isBbSkillsPluginPackage);
   assert.ok(removed);
   assert.deepEqual(JSON.parse(removed).plugins, []);
 });
@@ -248,10 +225,7 @@ test("rejects invalid JSON and non-array config values", () => {
     /non-array plugins/,
   );
   assert.equal(
-    removePluginEntries(
-      `{ "plugins": "user-plugin" }`,
-      isBbSkillsPluginPackage,
-    ),
+    removePluginEntry(`{ "plugins": "user-plugin" }`, isBbSkillsPluginPackage),
     undefined,
   );
 });
@@ -260,7 +234,10 @@ test("ensurePluginEntry writes only on change and remove cleans up", async () =>
   const dir = mkdtempSync(join(tmpdir(), "oc-plugins-"));
   const path = join(dir, "opencode.json");
   try {
-    writeFileSync(path, `{ "plugins": ["user-plugin", "${OLD_PACKAGE}"] }\n`);
+    writeFileSync(
+      path,
+      `{ "plugins": ["user-plugin", { "package": "${OTHER_PIN}" }] }\n`,
+    );
     assert.equal(
       await ensurePluginEntry(path, isBbSkillsPluginPackage, ENTRY),
       "changed",
@@ -274,14 +251,14 @@ test("ensurePluginEntry writes only on change and remove cleans up", async () =>
       ENTRY,
     ]);
     assert.equal(
-      await removePluginEntriesFromConfig(path, isBbSkillsPluginPackage),
+      await removePluginEntryFromConfig(path, isBbSkillsPluginPackage),
       "removed",
     );
     assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).plugins, [
       "user-plugin",
     ]);
     assert.equal(
-      await removePluginEntriesFromConfig(path, isBbSkillsPluginPackage),
+      await removePluginEntryFromConfig(path, isBbSkillsPluginPackage),
       "unchanged",
     );
   } finally {

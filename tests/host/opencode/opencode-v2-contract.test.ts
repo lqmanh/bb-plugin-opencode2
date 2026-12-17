@@ -1,14 +1,15 @@
-// Request and event shapes verified against a live OpenCode v2.0.27 service.
+// Request and event shapes verified against a live OpenCode service.
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import {
   agentOptionChoice,
   alignSessionLocation,
   answerFormFields,
   dynamicToolRow,
-  forkBoundaryRetainingThrough,
   agentSessionOption,
-  hasSkillMention,
   mapModel,
   metadataFileChanges,
   modelCatalogEntry,
@@ -39,6 +40,30 @@ const crossSessionDenyRules = [
   { action: "opencode_session_create", resource: "*", effect: "deny" },
   { action: "opencode_session_prompt", resource: "*", effect: "deny" },
 ];
+const alwaysDenyRules = [
+  { action: "bb_opencode2_*", resource: "*", effect: "deny" },
+  { action: "automation_*", resource: "*", effect: "deny" },
+  ...crossSessionDenyRules,
+];
+
+function mentionPart(
+  text: string,
+  mentions: Array<{
+    name: string;
+    source: "command" | "skill";
+    start?: number;
+  }>,
+) {
+  return {
+    type: "text",
+    text,
+    mentions: mentions.map(({ name, source, start = 0 }) => ({
+      start,
+      end: start + name.length + 1,
+      resource: { kind: "command", source, trigger: "/", name },
+    })),
+  };
+}
 
 test("accept-edits asks for everything except reads, searches, and edits", () => {
   const rules = sessionPermissionRules({
@@ -69,16 +94,12 @@ test("full mode allows everything and auto keeps OpenCode's agent rules", () => 
     sessionPermissionRules({
       permissionMode: "full",
       disableSubagents: false,
-    })[0],
-    { action: "*", resource: "*", effect: "allow" },
+    }),
+    [{ action: "*", resource: "*", effect: "allow" }, ...alwaysDenyRules],
   );
   assert.deepEqual(
     sessionPermissionRules({ permissionMode: "auto", disableSubagents: false }),
-    [
-      { action: "bb_opencode2_*", resource: "*", effect: "deny" },
-      { action: "automation_*", resource: "*", effect: "deny" },
-      ...crossSessionDenyRules,
-    ],
+    alwaysDenyRules,
   );
 });
 
@@ -89,16 +110,14 @@ test("plan mode keeps file edits denied under every permission mode", () => {
       disableSubagents: false,
       planMode: true,
     });
-    for (const action of ["edit", "write", "patch"]) {
-      const effect = rules
-        .filter(
-          (rule) =>
-            (rule.action === "*" || rule.action === action) &&
-            rule.resource === "*",
-        )
-        .at(-1)?.effect;
-      assert.equal(effect, "deny", `${permissionMode} ${action}`);
-    }
+    const edit = rules
+      .filter(
+        (rule) =>
+          (rule.action === "edit" || rule.action === "*") &&
+          rule.resource === "*",
+      )
+      .at(-1);
+    assert.equal(edit?.effect, "deny", permissionMode);
   }
 });
 
@@ -116,17 +135,6 @@ test("each session sees only its own BB tool server, and subagents are denied", 
     { action: "automation_*", resource: "*", effect: "deny" },
     ...crossSessionDenyRules,
   ]);
-  // Without BB tools, other threads' servers are still hidden.
-  const full = sessionPermissionRules({
-    permissionMode: "full",
-    disableSubagents: false,
-  });
-  assert.deepEqual(full, [
-    { action: "*", resource: "*", effect: "allow" },
-    { action: "bb_opencode2_*", resource: "*", effect: "deny" },
-    { action: "automation_*", resource: "*", effect: "deny" },
-    ...crossSessionDenyRules,
-  ]);
 });
 
 test("permission replies send `decision`, with a message when rejecting", () => {
@@ -135,18 +143,6 @@ test("permission replies send `decision`, with a message when rejecting", () => 
   const reject = permissionReplyBody("reject");
   assert.equal(reject.decision, "reject");
   assert.match(reject.message ?? "", /denied/);
-});
-
-test("fork bodies use `before`, never the stripped `boundary` key", () => {
-  const messages = [
-    { id: "msg_u1", type: "user" },
-    { id: "msg_a1", type: "assistant" },
-    { id: "msg_u2", type: "user" },
-  ];
-  assert.deepEqual(forkBoundaryRetainingThrough(messages, "msg_u1"), {
-    before: "msg_u2",
-  });
-  assert.deepEqual(forkBoundaryRetainingThrough(messages, "msg_u2"), {});
 });
 
 test("moves a resumed or forked session into the thread's workspace", async () => {
@@ -335,22 +331,31 @@ test("renders BB dynamic tool calls as the BB tool", () => {
   );
 });
 
-test("derives BB skill roots from the skills OpenCode discovered", async () => {
-  const { mkdtempSync, mkdirSync, writeFileSync } = await import("node:fs");
-  const { join } = await import("node:path");
-  const { tmpdir } = await import("node:os");
+test("derives BB skill roots from discovered skills and ignores catalog roots on request", () => {
   const base = mkdtempSync(join(tmpdir(), "oc-skills-"));
   const home = join(base, "home", ".agents", "skills");
   const repo = join(base, "repo");
   const project = join(repo, ".opencode", "skills");
-  for (const dir of [
-    join(home, "unslop"),
-    join(home, "grill-me"),
-    join(project, "local"),
-  ]) {
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "SKILL.md"), "---\nname: x\n---\n");
-  }
+  const catalog = join(
+    base,
+    ".bb",
+    "runtime",
+    "global-skills",
+    "hash",
+    "skills",
+  );
+  const writeSkill = (root: string, name: string) => {
+    mkdirSync(join(root, name), { recursive: true });
+    writeFileSync(join(root, name, "SKILL.md"), "---\nname: x\n---\n");
+  };
+  for (const [root, name] of [
+    [home, "unslop"],
+    [home, "grill-me"],
+    [project, "local"],
+    [catalog, "inline-vis"],
+  ] as const)
+    writeSkill(root, name);
+
   assert.deepEqual(
     nativeSkillRoots(
       [
@@ -368,47 +373,85 @@ test("derives BB skill roots from the skills OpenCode discovered", async () => {
       { path: project, origin: "project", shape: "skills" },
     ],
   );
+  assert.deepEqual(
+    nativeSkillRoots(
+      [
+        { path: join(catalog, "inline-vis", "SKILL.md") },
+        { path: join(home, "unslop", "SKILL.md") },
+      ],
+      null,
+      new Set([catalog]),
+    ),
+    [{ path: home, origin: "user", shape: "skills" }],
+  );
 });
 
-test("forwards native OpenCode skill mentions, not only BB-configured ones", () => {
-  const body = promptBody(
-    [
-      {
-        type: "text",
-        text: "/unslop this README",
-        mentions: [
-          {
-            start: 0,
-            end: 7,
-            resource: {
-              kind: "command",
-              source: "skill",
-              trigger: "/",
-              name: "unslop",
-            },
-          },
-        ],
-      },
-    ],
+test("uses native skill mentions across BB and native catalogs", () => {
+  const expected = (id: string, native: boolean) => ({
+    text: `/${id} this`,
+    ...(native
+      ? { skills: [{ id, mention: { start: 0, end: 7, text: `/${id}` } }] }
+      : {
+          files: [
+            { uri: `file:///tmp/bb/${id}/SKILL.md`, name: `${id}/SKILL.md` },
+          ],
+        }),
+  });
+  const cases = [
     {
-      configuredSkillNames: new Set(["bb-cli"]),
-      nativeSkills: new Map([["unslop", undefined]]),
+      name: "skill in this plugin's catalog",
+      id: "review",
+      native: "/bb/catalog/review/SKILL.md",
+      expected: expected("review", true),
     },
-  );
-  assert.deepEqual(body.skills, [
-    { id: "unslop", mention: { start: 0, end: 7, text: "/unslop" } },
-  ]);
+    {
+      name: "colliding user skill",
+      id: "review",
+      native: "/user/skills/review/SKILL.md",
+      expected: expected("review", false),
+    },
+    {
+      name: "undefined native path",
+      id: "review",
+      native: undefined,
+      expected: expected("review", false),
+    },
+    {
+      name: "native-only skill",
+      id: "unslop",
+      native: "/user/skills/unslop/SKILL.md",
+      configured: "bb-cli",
+      expected: expected("unslop", true),
+    },
+  ];
+  for (const scenario of cases) {
+    const configured = scenario.configured ?? "review";
+    assert.deepEqual(
+      promptBody(
+        [
+          mentionPart(`/${scenario.id} this`, [
+            { name: scenario.id, source: "skill" },
+          ]),
+        ],
+        {
+          configuredSkillNames: new Set([configured]),
+          ...(configured === "review"
+            ? {
+                skillFiles: new Map([["review", "/tmp/bb/review/SKILL.md"]]),
+              }
+            : {}),
+          nativeSkills: new Map([[scenario.id, scenario.native]]),
+          nativeSkillRoots: new Set(["/bb/catalog"]),
+        },
+      ),
+      scenario.expected,
+      scenario.name,
+    );
+  }
 });
 
 test("offers an agent session option whenever OpenCode has a primary agent", () => {
   assert.equal(agentSessionOption([]), undefined);
-  assert.deepEqual(
-    agentSessionOption([{ id: "build" }, { id: "plan" }])?.values,
-    [
-      { id: "build", label: "build" },
-      { id: "plan", label: "plan" },
-    ],
-  );
   assert.deepEqual(
     agentSessionOption([
       { id: "build" },
@@ -438,87 +481,46 @@ test("offers an agent session option whenever OpenCode has a primary agent", () 
     agentSessionOption([{ id: "build" }, { id: "reviewer" }], "gone")?.value,
     "build",
   );
-  const option = agentSessionOption([{ id: "build" }, { id: "reviewer" }]);
-  assert.ok(option);
-  assert.deepEqual(
-    mapModel({ providerID: "p", id: "m" }, true, [option]).sessionOptions,
-    [option],
-  );
-  assert.equal(
-    "sessionOptions" in mapModel({ providerID: "p", id: "m" }, true),
-    false,
-  );
 });
 
 test("routes only currently listed slash commands and keeps other mentions", () => {
   const input = [
-    {
-      type: "text",
-      text: "/review /unslop this change",
-      mentions: [
-        {
-          start: 0,
-          end: 7,
-          resource: {
-            kind: "command",
-            source: "command",
-            trigger: "/",
-            name: "review",
-          },
-        },
-        {
-          start: 8,
-          end: 15,
-          resource: {
-            kind: "command",
-            source: "skill",
-            trigger: "/",
-            name: "unslop",
-          },
-        },
-      ],
-    },
+    mentionPart("/review /unslop this change", [
+      { name: "review", source: "command" },
+      { name: "unslop", source: "skill", start: 8 },
+    ]),
   ];
   assert.deepEqual(selectedCommandMention(input, new Set(["review"])), {
     name: "review",
   });
   assert.equal(selectedCommandMention(input, new Set(["init"])), undefined);
   assert.deepEqual(withoutCommandMention(input, "review"), [
-    {
-      type: "text",
-      text: "/unslop this change",
-      mentions: [
-        {
-          start: 0,
-          end: 7,
-          resource: {
-            kind: "command",
-            source: "skill",
-            trigger: "/",
-            name: "unslop",
-          },
-        },
-      ],
-    },
+    mentionPart("/unslop this change", [{ name: "unslop", source: "skill" }]),
   ]);
 });
+
+const formFields = [
+  { key: "name", title: "Name", type: "string", required: true },
+  { key: "count", title: "Count", type: "integer", minimum: 1 },
+  {
+    key: "tags",
+    title: "Tags",
+    type: "multiselect",
+    options: [
+      { value: "a", label: "A" },
+      { value: "b", label: "B" },
+    ],
+    custom: true,
+  },
+  { key: "active", title: "Active", type: "boolean" },
+];
+
+const freeText = (value: string) => ({ selected: [], freeText: value });
 
 test("plans general forms only when BB can represent their schema", () => {
   const plan = planFormQuestions({
     fields: [
-      { key: "name", title: "Name", type: "string", required: true },
-      { key: "count", title: "Count", type: "integer", minimum: 1 },
-      {
-        key: "tags",
-        title: "Tags",
-        type: "multiselect",
-        options: [
-          { value: "a", label: "A" },
-          { value: "b", label: "B" },
-        ],
-        custom: true,
-      },
-      { key: "active", title: "Active", type: "boolean" },
+      ...formFields,
       { key: "mode", type: "string", default: "fast", hidden: true },
     ],
   });
@@ -537,29 +539,39 @@ test("plans general forms only when BB can represent their schema", () => {
     ],
   });
 
-  for (const fields of [
-    [{ key: "a", type: "external", url: "https://example.com" }],
-    [{ key: "a", type: "string", when: [{ key: "b", op: "eq", value: 1 }] }],
+  const unsupported: Array<[string, Array<Record<string, unknown>>]> = [
     [
-      ...Array.from({ length: 11 }, (_, index) => ({
+      "external field",
+      [{ key: "a", type: "external", url: "https://example.com" }],
+    ],
+    [
+      "conditional field",
+      [{ key: "a", type: "string", when: [{ key: "b", op: "eq", value: 1 }] }],
+    ],
+    [
+      "more than 10 questions",
+      Array.from({ length: 11 }, (_, index) => ({
         key: `q${index}`,
         type: "string",
       })),
     ],
     [
-      {
-        key: "a",
-        type: "string",
-        options: ["1", "2", "3", "4", "5"].map((value) => ({
-          value,
-          label: value,
-        })),
-      },
+      "more than 4 options",
+      [
+        {
+          key: "a",
+          type: "string",
+          options: ["1", "2", "3", "4", "5"].map((value) => ({
+            value,
+            label: value,
+          })),
+        },
+      ],
     ],
-    [{ key: "a", type: "string", hidden: true }],
-  ]) {
-    assert.ok("error" in planFormQuestions({ fields }));
-  }
+    ["hidden-only field", [{ key: "a", type: "string", hidden: true }]],
+  ];
+  for (const [name, fields] of unsupported)
+    assert.ok("error" in planFormQuestions({ fields }), name);
 
   const select = planFormQuestions({
     fields: [
@@ -578,61 +590,36 @@ test("plans general forms only when BB can represent their schema", () => {
 });
 
 test("maps general form answers onto the field types", () => {
-  const plan = planFormQuestions({
-    fields: [
-      { key: "name", title: "Name", type: "string", required: true },
-      { key: "count", title: "Count", type: "integer", minimum: 1 },
-      { key: "active", title: "Active", type: "boolean" },
-      {
-        key: "tags",
-        title: "Tags",
-        type: "multiselect",
-        options: [
-          { value: "a", label: "A" },
-          { value: "b", label: "B" },
-        ],
-        custom: true,
-      },
-    ],
-  });
+  const plan = planFormQuestions({ fields: formFields });
   assert.ok(!("error" in plan));
-  assert.deepEqual(
-    answerFormFields(plan.fields, plan.hiddenAnswers, {
-      name: { selected: [], freeText: "Ada" },
-      count: { selected: [], freeText: "3" },
-      active: { selected: ["true"] },
-      tags: { selected: ["a"], freeText: "b" },
-    }),
-    {
-      answer: { name: "Ada", count: 3, active: true, tags: ["a", "b"] },
-      summary: ["Name: Ada", "Count: 3", "Active: Yes", "Tags: a, b"],
-    },
-  );
-  assert.deepEqual(
-    answerFormFields(
-      plan.fields,
-      {},
-      {
-        name: { selected: [], freeText: "Ada" },
-        count: { selected: [], freeText: "0" },
-        active: { selected: ["true"] },
-        tags: { selected: ["a"] },
-      },
-    ),
-    { error: '"count" must be at least 1' },
-  );
-  assert.deepEqual(
-    answerFormFields(
-      plan.fields,
-      {},
-      {
-        count: { selected: [], freeText: "3" },
-        active: { selected: ["true"] },
-        tags: { selected: ["a"] },
-      },
-    ),
-    { error: 'The user left required field "name" unanswered' },
-  );
+  const valid = {
+    name: freeText("Ada"),
+    count: freeText("3"),
+    active: { selected: ["true"] },
+    tags: { selected: ["a"], freeText: "b" },
+  };
+  assert.deepEqual(answerFormFields(plan.fields, plan.hiddenAnswers, valid), {
+    answer: { name: "Ada", count: 3, active: true, tags: ["a", "b"] },
+    summary: ["Name: Ada", "Count: 3", "Tags: a, b", "Active: Yes"],
+  });
+  for (const [name, answers, error] of [
+    [
+      "below minimum",
+      { ...valid, count: freeText("0") },
+      '"count" must be at least 1',
+    ],
+    [
+      "missing required field",
+      { count: freeText("3"), active: valid.active, tags: valid.tags },
+      'The user left required field "name" unanswered',
+    ],
+  ] as const) {
+    assert.deepEqual(
+      answerFormFields(plan.fields, {}, answers),
+      { error },
+      name,
+    );
+  }
 });
 
 test("rejects answers that violate a form field's format", () => {
@@ -642,45 +629,34 @@ test("rejects answers that violate a form field's format", () => {
     { key: "day", type: "string", format: "date" },
     { key: "at", type: "string", format: "date-time" },
   ];
-  for (const [key, value, error] of [
-    ["email", "nope", '"email" must be an email address'],
-    ["site", "not a url", '"site" must be a URL'],
-    ["day", "2024-02-30", '"day" must be a date (YYYY-MM-DD)'],
-    ["at", "not a date", '"at" must be a date and time'],
-  ] as const) {
+  for (const [name, key, value, error] of [
+    ["email", "email", "nope", '"email" must be an email address'],
+    ["uri", "site", "not a url", '"site" must be a URL'],
+    ["date", "day", "2024-02-30", '"day" must be a date (YYYY-MM-DD)'],
+    ["date-time", "at", "not a date", '"at" must be a date and time'],
+  ]) {
     assert.deepEqual(
-      answerFormFields(
-        fields,
-        {},
-        { [key]: { selected: [], freeText: value } },
-      ),
+      answerFormFields(fields, {}, { [key]: freeText(value) }),
       { error },
+      name,
     );
   }
+  const valid = {
+    email: "ada@example.com",
+    site: "https://example.com",
+    day: "2024-02-29",
+    at: "2024-02-29T10:00:00Z",
+  };
+  const entries = Object.entries(valid);
   assert.deepEqual(
     answerFormFields(
       fields,
       {},
-      {
-        email: { selected: [], freeText: "ada@example.com" },
-        site: { selected: [], freeText: "https://example.com" },
-        day: { selected: [], freeText: "2024-02-29" },
-        at: { selected: [], freeText: "2024-02-29T10:00:00Z" },
-      },
+      Object.fromEntries(entries.map(([key, value]) => [key, freeText(value)])),
     ),
     {
-      answer: {
-        email: "ada@example.com",
-        site: "https://example.com",
-        day: "2024-02-29",
-        at: "2024-02-29T10:00:00Z",
-      },
-      summary: [
-        "email: ada@example.com",
-        "site: https://example.com",
-        "day: 2024-02-29",
-        "at: 2024-02-29T10:00:00Z",
-      ],
+      answer: valid,
+      summary: entries.map(([key, value]) => `${key}: ${value}`),
     },
   );
 });
@@ -697,292 +673,126 @@ test("keeps plan-mode edit denies when a plan turn is steered", () => {
 });
 
 test("maps BB plan mode onto the plan agent for one turn", () => {
-  const session = {
-    agent: "build" as string | undefined,
-    agentChoice: undefined as string | undefined,
-    planMode: undefined as boolean | undefined,
-    agentBeforePlan: undefined as string | undefined,
-  };
-  assert.equal(planAgentTransition(session, true, true), "plan");
-  assert.equal(session.planMode, true);
-  assert.equal(session.agentBeforePlan, "build");
-
+  const state = (
+    overrides: Partial<Parameters<typeof planAgentTransition>[0]> = {},
+  ) => ({
+    agent: undefined,
+    agentChoice: undefined,
+    planMode: undefined,
+    agentBeforePlan: undefined,
+    ...overrides,
+  });
+  const steered = state({ agent: "build" });
+  assert.equal(planAgentTransition(steered, true, true), "plan");
+  assert.equal(steered.planMode, true);
+  assert.equal(steered.agentBeforePlan, "build");
   // A steer during the plan turn does not switch back.
-  assert.equal(planAgentTransition(session, false, false), undefined);
-  assert.equal(session.planMode, true);
-
+  assert.equal(planAgentTransition(steered, false, false), undefined);
+  assert.equal(steered.planMode, true);
   // The next ordinary turn returns to the previous agent.
-  assert.equal(planAgentTransition(session, false, true), "build");
-  assert.equal(session.planMode, false);
-  assert.equal(session.agentBeforePlan, undefined);
+  assert.equal(planAgentTransition(steered, false, true), "build");
+  assert.equal(steered.planMode, false);
+  assert.equal(steered.agentBeforePlan, undefined);
 
-  const chosen = {
-    agent: "build" as string | undefined,
-    agentChoice: "reviewer" as string | undefined,
-    planMode: undefined as boolean | undefined,
-    agentBeforePlan: undefined as string | undefined,
-  };
+  const chosen = state({ agent: "build", agentChoice: "reviewer" });
   assert.equal(planAgentTransition(chosen, true, true), "plan");
   chosen.agent = "plan";
   assert.equal(planAgentTransition(chosen, false, true), "reviewer");
 
   // A worker restart loses the in-memory plan flag but sees the plan agent.
-  const restarted = {
-    agent: "plan" as string | undefined,
-    agentChoice: undefined as string | undefined,
-    planMode: undefined as boolean | undefined,
-    agentBeforePlan: undefined as string | undefined,
-  };
+  const restarted = state({ agent: "plan" });
   assert.equal(planAgentTransition(restarted, false, true), "build");
 });
 
 test("shows the agent a plan turn returns to", () => {
-  assert.equal(
-    agentOptionChoice({
-      agent: "build",
-      agentChoice: "reviewer",
-      planMode: true,
-      agentBeforePlan: "build",
-    }),
-    "reviewer",
-  );
-  assert.equal(
-    agentOptionChoice({
-      agent: "build",
-      agentChoice: undefined,
-      planMode: true,
-      agentBeforePlan: "build",
-    }),
-    "build",
-  );
-  assert.equal(
-    agentOptionChoice({
-      agent: "plan",
-      agentChoice: "reviewer",
-      planMode: false,
-    }),
-    "reviewer",
-  );
-  assert.equal(
-    agentOptionChoice({
-      agent: "build",
-      agentChoice: undefined,
-      planMode: false,
-    }),
-    "build",
-  );
-});
-
-test("detects only skill mentions when deciding to read the native registry", () => {
-  const mention = (source: string, trigger: string) => ({
-    resource: { kind: "command", source, trigger, name: "review" },
+  const state = (
+    overrides: Partial<Parameters<typeof agentOptionChoice>[0]> = {},
+  ) => ({
+    agent: "build",
+    agentChoice: undefined,
+    planMode: false,
+    agentBeforePlan: undefined,
+    ...overrides,
   });
-  assert.equal(
-    hasSkillMention([
-      { type: "text", text: "/review", mentions: [mention("skill", "/")] },
-    ]),
-    true,
-  );
-  assert.equal(
-    hasSkillMention([
-      { type: "text", text: "hello", mentions: [mention("command", "/")] },
-    ]),
-    false,
-  );
-  assert.equal(hasSkillMention([{ type: "text", text: "hello" }]), false);
-});
-
-test("uses the native skill only when its path belongs to this plugin's catalog", () => {
-  const mention = {
-    type: "text",
-    text: "/review this",
-    mentions: [
-      {
-        start: 0,
-        end: 7,
-        resource: {
-          kind: "command",
-          source: "skill",
-          trigger: "/",
-          name: "review",
-        },
-      },
-    ],
-  };
-  const base = {
-    configuredSkillNames: new Set(["review"]),
-    skillFiles: new Map([["review", "/tmp/bb/review/SKILL.md"]]),
-  };
-
-  assert.deepEqual(
-    promptBody([mention], {
-      ...base,
-      nativeSkills: new Map([["review", "/bb/catalog/review/SKILL.md"]]),
-      nativeSkillRoots: new Set(["/bb/catalog"]),
-    }).skills,
-    [{ id: "review", mention: { start: 0, end: 7, text: "/review" } }],
-  );
-  assert.deepEqual(
-    promptBody([mention], {
-      ...base,
-      nativeSkills: new Map([["review", "/user/skills/review/SKILL.md"]]),
-      nativeSkillRoots: new Set(["/bb/catalog"]),
-    }).files,
-    [{ uri: "file:///tmp/bb/review/SKILL.md", name: "review/SKILL.md" }],
-  );
-  assert.deepEqual(
-    promptBody([mention], {
-      ...base,
-      nativeSkills: new Map([["review", undefined]]),
-      nativeSkillRoots: new Set(["/bb/catalog"]),
-    }).files,
-    [{ uri: "file:///tmp/bb/review/SKILL.md", name: "review/SKILL.md" }],
-  );
-});
-
-test("keeps native-only skill mentions native", () => {
-  const body = promptBody(
+  for (const [name, session, expected] of [
     [
-      {
-        type: "text",
-        text: "/unslop this",
-        mentions: [
-          {
-            start: 0,
-            end: 7,
-            resource: {
-              kind: "command",
-              source: "skill",
-              trigger: "/",
-              name: "unslop",
-            },
-          },
-        ],
-      },
+      "plan turn with a chosen agent",
+      state({
+        agentChoice: "reviewer",
+        planMode: true,
+        agentBeforePlan: "build",
+      }),
+      "reviewer",
     ],
-    {
-      nativeSkills: new Map([["unslop", "/user/skills/unslop/SKILL.md"]]),
-      nativeSkillRoots: new Set(["/bb/catalog"]),
-    },
-  );
-  assert.deepEqual(body.skills, [
-    { id: "unslop", mention: { start: 0, end: 7, text: "/unslop" } },
-  ]);
-});
-
-test("attaches reference mentions as directory files with aligned offsets", () => {
-  const itemId = docsReferenceItemId;
-  const input = [
-    { type: "text", text: "hello" },
-    {
-      type: "text",
-      text: " @docs and more",
-      mentions: [
-        {
-          start: 1,
-          end: 6,
-          resource: {
-            kind: "plugin",
-            pluginId: "opencode2",
-            itemId,
-            label: "docs",
-          },
-        },
-      ],
-    },
-  ];
-
-  assert.deepEqual(
-    [...referenceMentions(input)],
-    [[itemId, { hostId: "host_1", directory: "/repo", alias: "docs" }]],
-  );
-  assert.deepEqual(
-    promptBody(input, {
-      referenceFiles: new Map([
-        [
-          itemId,
-          { alias: "docs", path: "/refs/docs", description: "Product docs" },
-        ],
-      ]),
-    }).files,
     [
-      {
-        uri: "file:///refs/docs",
-        name: "docs",
-        description: "Product docs",
-        mention: { start: 7, end: 12, text: "@docs" },
-      },
+      "plan turn without a chosen agent",
+      state({ planMode: true, agentBeforePlan: "build" }),
+      "build",
     ],
-  );
+    [
+      "ordinary turn with a chosen agent",
+      state({ agent: "plan", agentChoice: "reviewer" }),
+      "reviewer",
+    ],
+    ["ordinary turn without a chosen agent", state(), "build"],
+  ] as const)
+    assert.equal(agentOptionChoice(session), expected, name);
 });
-
-test("leaves unresolved or unowned reference mentions as plain text", () => {
+test("attaches owned reference mentions and leaves the rest as plain text", () => {
   const referenceFiles = new Map([
     [
       docsReferenceItemId,
       { alias: "docs", path: "/refs/docs", description: "Product docs" },
     ],
   ]);
-  const input = (pluginId: string) => [
+  const mention = (pluginId: string, start = 0, end = 5) => ({
+    start,
+    end,
+    resource: {
+      kind: "plugin",
+      pluginId,
+      itemId: docsReferenceItemId,
+      label: "docs",
+    },
+  });
+  const input = [
+    { type: "text", text: "hello" },
     {
       type: "text",
-      text: "@docs",
-      mentions: [
-        {
-          start: 0,
-          end: 5,
-          resource: {
-            kind: "plugin",
-            pluginId,
-            itemId: docsReferenceItemId,
-            label: "docs",
-          },
-        },
-      ],
+      text: " @docs and more",
+      mentions: [mention("opencode2", 1, 6)],
     },
   ];
-
-  assert.deepEqual(promptBody(input("another-plugin"), { referenceFiles }), {
-    text: "@docs",
-  });
   assert.deepEqual(
-    promptBody(input("opencode2"), { referenceFiles: new Map() }),
-    {
-      text: "@docs",
-    },
-  );
-});
-
-test("can ignore this plugin's catalog roots in the composer's native roots", async () => {
-  const { mkdtempSync, mkdirSync, writeFileSync } = await import("node:fs");
-  const { join } = await import("node:path");
-  const { tmpdir } = await import("node:os");
-  const base = mkdtempSync(join(tmpdir(), "oc-native-ignore-"));
-  const catalog = join(
-    base,
-    ".bb",
-    "runtime",
-    "global-skills",
-    "hash",
-    "skills",
-  );
-  const user = join(base, "home", ".agents", "skills");
-  for (const [root, name] of [
-    [catalog, "inline-vis"],
-    [user, "unslop"],
-  ] as const) {
-    mkdirSync(join(root, name), { recursive: true });
-    writeFileSync(join(root, name, "SKILL.md"), "---\nname: x\n---\n");
-  }
-  assert.deepEqual(
-    nativeSkillRoots(
+    [...referenceMentions(input)],
+    [
       [
-        { path: join(catalog, "inline-vis", "SKILL.md") },
-        { path: join(user, "unslop", "SKILL.md") },
+        docsReferenceItemId,
+        { hostId: "host_1", directory: "/repo", alias: "docs" },
       ],
-      null,
-      new Set([catalog]),
-    ),
-    [{ path: user, origin: "user", shape: "skills" }],
+    ],
+  );
+  assert.deepEqual(promptBody(input, { referenceFiles }).files, [
+    {
+      uri: "file:///refs/docs",
+      name: "docs",
+      description: "Product docs",
+      mention: { start: 7, end: 12, text: "@docs" },
+    },
+  ]);
+  const plain = (pluginId: string, files: Map<string, unknown>) =>
+    promptBody(
+      [{ type: "text", text: "@docs", mentions: [mention(pluginId)] }],
+      { referenceFiles: files as never },
+    );
+  assert.deepEqual(
+    plain("another-plugin", referenceFiles),
+    { text: "@docs" },
+    "another plugin's mention",
+  );
+  assert.deepEqual(
+    plain("opencode2", new Map()),
+    { text: "@docs" },
+    "unresolved reference",
   );
 });

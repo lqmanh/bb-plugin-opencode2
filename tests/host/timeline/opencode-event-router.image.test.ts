@@ -244,7 +244,7 @@ test("does not render a settled image from history during another task's reconci
     path: "/tmp/two",
   });
   await router.finish(session, "completed");
-  session.active = createActiveTurn("turn-2", session.providerThreadId);
+  session.active = createActiveTurn("turn-2");
 
   await router.reconcileBackgroundTasks(session);
 
