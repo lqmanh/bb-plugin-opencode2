@@ -11,10 +11,12 @@ All notable changes to this plugin are documented here. The format follows
 - OpenCode references in the composer's `@` menu.
 - Subagent reports open a BB turn, including one that arrives as its parent turn
   ends. Reports from children stopped by Stop wait for the next user action.
-- OpenCode image generation renders the saved image in the turn that receives
-  its report, shows failed Code Mode images as failed rows, and settles a missed
-  report on reconnect; a direct call also gets a running task row, and Stop
-  cancels running image jobs, including ones started by subagents.
+- OpenCode image generation renders every saved image from a report, including
+  partial saves, in the turn that receives it, shows failed Code Mode images as
+  failed rows, and settles a missed report on reconnect; a direct call also gets
+  a running task row.
+- Stop cancels every running job for a thread or subagent task, including nested
+  subagents and image jobs, and waits briefly for cancelled subagents to settle.
 - Each background task row has its own Stop action; skill changes apply without
   restarting OpenCode; and a running thread warns once when an MCP server needs
   sign-in.
@@ -27,8 +29,9 @@ All notable changes to this plugin are documented here. The format follows
 - Each subagent opens a background task row; `state="running"` keeps it open and
   a final state settles it. Subagents started by a subagent count toward usage
   and show permissions and forms under the top-level task.
-- BB sessions deny OpenCode automations (`automation_*`); OpenCode automations
-  stay available outside BB.
+- BB sessions deny OpenCode automations (`automation_*`) and cross-session
+  create and prompt, keeping read-only session search and read; automations stay
+  available outside BB.
 - Settings finds the `opencode-usage` plugin by ID or package and prefers a
   working entry over a failed one; other implementations of its RPC still supply
   Provider usage but show as Not installed in Settings.

@@ -98,6 +98,7 @@ const CONFIG_RELOAD_MAX_ATTEMPTS = 2_880;
 const RECONCILE_INTERVAL_MS = 30_000;
 const RECONCILE_MIN_TURN_AGE_MS = 10_000;
 const RECONCILE_SETTLE_MS = 5_000;
+const STOP_SETTLE_TIMEOUT_MS = 3_000;
 
 function isBusyError(error: unknown) {
   return (
@@ -985,20 +986,39 @@ export class OpenCodeServer {
     return { ok: true };
   }
 
-  async cancelImageJobs(sessionID: string): Promise<void> {
+  private async waitForSessions(
+    sessionIDs: readonly string[],
+    api: OpenCodeClient,
+  ): Promise<void> {
+    await Promise.allSettled(
+      sessionIDs.map((sessionID) =>
+        api.experimental.session.wait(
+          { sessionID },
+          { signal: AbortSignal.timeout(STOP_SETTLE_TIMEOUT_MS) },
+        ),
+      ),
+    );
+  }
+
+  async cancelSessionJobs(sessionID: string): Promise<void> {
     try {
       const api = await this.api();
       const jobs = await api.experimental.job.list({
         sessionID,
-        kind: "image",
         status: "running",
         descendants: true,
       });
       await Promise.allSettled(
         jobs.map((job) => api.experimental.job.cancel({ id: job.id })),
       );
+      const subagentSessions = jobs.flatMap((job) =>
+        job.kind === "subagent" && job.childSessionID
+          ? [job.childSessionID]
+          : [],
+      );
+      await this.waitForSessions(subagentSessions, api);
     } catch {
-      // Best effort; a failed list must not block Stop.
+      // Best effort; a failed list, cancel, or wait must not block Stop.
     }
   }
 
@@ -1013,8 +1033,16 @@ export class OpenCodeServer {
         id: task.shellId,
         location: { directory: session.cwd },
       });
-    else if (task.childSessionId)
+    else if (task.childSessionId) {
+      // Cancelling jobs sends cancelled reports that can wake an idle parent
+      // subagent after the job settles; wait for those sessions to settle
+      // before interrupting the child, cancel again for any work it started
+      // in between, and wait for the child itself to settle.
+      await this.cancelSessionJobs(task.childSessionId);
       await api.session.interrupt({ sessionID: task.childSessionId });
+      await this.cancelSessionJobs(task.childSessionId);
+      await this.waitForSessions([task.childSessionId], api);
+    }
   }
 
   async stopBackgroundTasks(session: SessionState): Promise<void> {
@@ -1037,8 +1065,7 @@ export class OpenCodeServer {
     if (!task.shellId && !task.childSessionId && !task.jobId)
       throw new Error("Background task has nothing to stop");
     await this.stopTaskWork(session, task);
-    if (task.childSessionId) await this.cancelImageJobs(task.childSessionId);
-    else if (task.jobId) {
+    if (task.jobId) {
       const api = await this.api();
       await api.experimental.job.cancel({ id: task.jobId });
     }

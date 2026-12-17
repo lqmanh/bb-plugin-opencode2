@@ -474,26 +474,50 @@ test("parses background completion reports", () => {
 });
 
 test("parses image generation completion reports", () => {
-  assert.deepEqual(
-    parseBackgroundCompletion({
-      text: '<background-result kind="image" id="image_1" state="completed">\nImage request finished. Saved image: /tmp/cat.png (mock/image).\n</background-result>',
-      metadata: {
-        source: "generate_image",
-        jobID: "image_1",
-        state: "completed",
-        path: "/tmp/cat",
-      },
-    }),
+  const completed = [
     {
-      kind: "image",
-      id: "image_1",
-      jobId: "image_1",
-      state: "completed",
-      text: "Image request finished. Saved image: /tmp/cat.png (mock/image).",
-      path: "/tmp/cat.png",
+      body: "Image request finished. Saved image: /tmp/cat.png (mock/image).",
       stem: "/tmp/cat",
+      paths: ["/tmp/cat.png"],
     },
-  );
+    {
+      body: "Image request finished. Saved 2 images: /tmp/cat, big (1).png, /tmp/cat, big (1)-1.jpg (mock/image).\nUse the read tool on these paths to view the images.",
+      stem: "/tmp/cat, big (1)",
+      paths: ["/tmp/cat, big (1).png", "/tmp/cat, big (1)-1.jpg"],
+    },
+    {
+      body: "Saved 2 of 3 images: /tmp/dog, old (2).png, /tmp/dog, old (2)-1.jpg (mock/image); stopped at /tmp/dog, old (2)-2.png: disk full.\nNote: Image 2 of 3 was withheld.\nUse the read tool on the saved paths to view the images.",
+      stem: "/tmp/dog, old (2)",
+      paths: ["/tmp/dog, old (2).png", "/tmp/dog, old (2)-1.jpg"],
+    },
+    {
+      body: "Image request finished. Saved 2 images: /tmp/one.png, /tmp/two.png (mock/image).\nUse the read tool on these paths to view the images.",
+      stem: "/tmp/one",
+      paths: ["/tmp/one.png"],
+    },
+  ];
+  for (const { body, stem, paths } of completed) {
+    assert.deepEqual(
+      parseBackgroundCompletion({
+        text: `<background-result kind="image" id="image_1" state="completed">\n${body}\n</background-result>`,
+        metadata: {
+          source: "generate_image",
+          jobID: "image_1",
+          state: "completed",
+          path: stem,
+        },
+      }),
+      {
+        kind: "image",
+        id: "image_1",
+        jobId: "image_1",
+        state: "completed",
+        text: body,
+        paths,
+        stem,
+      },
+    );
+  }
 
   assert.deepEqual(
     parseBackgroundCompletion({

@@ -8,8 +8,8 @@ function stopClient(calls: string[]) {
     async stopBackgroundTasks() {
       calls.push("stop-background");
     },
-    async cancelImageJobs() {
-      calls.push("cancel-images");
+    async cancelSessionJobs() {
+      calls.push("cancel-jobs");
     },
     async api() {
       return {
@@ -36,9 +36,9 @@ test("interrupt stops background work before and after the parent session", asyn
   await stopSessionForIntent(session, "interrupt", stopClient(calls));
   assert.deepEqual(calls, [
     "stop-background",
-    "cancel-images",
+    "cancel-jobs",
     "interrupt:ses_1",
-    "cancel-images",
+    "cancel-jobs",
     "finish",
   ]);
   assert.equal(session.suppressReportWake, true);

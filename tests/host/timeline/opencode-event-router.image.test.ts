@@ -58,7 +58,7 @@ test("opens an image task and renders the result in the receiving turn", async (
   assert.equal(progress?.snapshot?.stoppable, true);
 
   await router.finish(session, "completed");
-  const { inboxId } = await imageReport(event, { path: "/tmp/cat.png" });
+  const { inboxId } = await imageReport(event, { paths: ["/tmp/cat.png"] });
   const taskClose = imageTaskClose(emitted);
   assert.equal(taskClose?.status, "completed");
   assert.equal(taskClose?.item?.summary, "Image generated");
@@ -81,7 +81,7 @@ test("renders a Code Mode image report in the receiving turn", async () => {
   await event("session.tool.called", { id: "call_execute", input: {} });
 
   await router.finish(session, "completed");
-  const { inboxId } = await imageReport(event, { path: "/tmp/cat.png" });
+  const { inboxId } = await imageReport(event, { paths: ["/tmp/cat.png"] });
   await event("session.execution.started");
   await deliverImageReport(event, inboxId);
 
@@ -94,16 +94,50 @@ test("renders a Code Mode image report in the receiving turn", async () => {
   assertImageRowInLastTurn(emitted, session.bbThreadId);
 
   const duplicateFrom = emitted.length;
-  const duplicate = await imageReport(event, { path: "/tmp/cat.png" });
+  const duplicate = await imageReport(event, { paths: ["/tmp/cat.png"] });
   await deliverImageReport(event, duplicate.inboxId);
   assert.equal(imageRowOpen(emitted, duplicateFrom), undefined);
+});
+
+test("renders every saved image from one report", async () => {
+  const { emitted, event, router, session } = backgroundFixture(emptyApi);
+  const paths = ["/tmp/cat, big (1).png", "/tmp/cat, big (1)-1.png"];
+  await startImageTask(event, {
+    prompt: "Two cats",
+    path: "/tmp/cat, big (1)",
+  });
+  await router.finish(session, "completed");
+  const { inboxId } = await imageReport(event, { paths });
+  await event("session.execution.started");
+  await deliverImageReport(event, inboxId);
+
+  const opens = emitted.filter(
+    (delta) =>
+      delta.kind === "item.open" && delta.item?.type === "imageGeneration",
+  );
+  const closes = emitted.filter(
+    (delta) =>
+      delta.kind === "item.close" && delta.item?.type === "imageGeneration",
+  );
+  assert.deepEqual(
+    opens.map((delta) => delta.key),
+    [
+      { providerItemId: "image_1", channel: "image" },
+      { providerItemId: "image_1:1", channel: "image" },
+    ],
+  );
+  assert.deepEqual(
+    closes.map((delta) => delta.item?.path),
+    paths,
+  );
+  assert.ok(closes.every((delta) => delta.status === "completed"));
 });
 
 test("renders a failed Code Mode image report", async () => {
   const { emitted, event } = backgroundFixture(emptyApi);
   const { inboxId } = await imageReport(event, {
     state: "error",
-    path: "/tmp/cat.png",
+    paths: ["/tmp/cat.png"],
   });
   await deliverImageReport(event, inboxId);
 
@@ -124,7 +158,7 @@ test("applies an image report that arrives before the tool success", async () =>
     success: false,
     path: "/tmp/cat",
   });
-  const { inboxId } = await imageReport(event, { path: "/tmp/cat.png" });
+  const { inboxId } = await imageReport(event, { paths: ["/tmp/cat.png"] });
   assert.equal(imageTaskClose(emitted), undefined);
 
   await succeed();
@@ -144,7 +178,7 @@ test("fails the image task when the tool fails", async () => {
   assert.equal(imageRowOpen(emitted), undefined);
 });
 
-test("settles an image task from history and queues its result", async () => {
+test("settles an image task from history and queues every saved image", async () => {
   const assistant = {
     type: "assistant",
     id: "msg_assistant",
@@ -161,7 +195,7 @@ test("settles an image task from history and queues its result", async () => {
     ],
   };
   const synthetic = imageHistoryMessage({
-    path: "/tmp/one.png",
+    paths: ["/tmp/one.png", "/tmp/one-1.png"],
     inboxId: "msg_report",
   });
   const api = createFakeOpenCodeApi({
@@ -185,12 +219,12 @@ test("settles an image task from history and queues its result", async () => {
   assert.equal(imageTaskClose(emitted)?.status, "completed");
   const report = session.pendingImageReports.get("msg_report");
   assert.equal(report?.delivered, true);
-  assert.equal(report?.path, "/tmp/one.png");
+  assert.deepEqual(report?.paths, ["/tmp/one.png", "/tmp/one-1.png"]);
 });
 
 test("does not render a settled image from history during another task's reconcile", async () => {
   const synthetic = imageHistoryMessage({
-    path: "/tmp/one.png",
+    paths: ["/tmp/one.png"],
     inboxId: "msg_settled",
   });
   const api = createFakeOpenCodeApi({
@@ -240,5 +274,5 @@ test("settles an image task from the job list", async (t) => {
   assert.equal(imageTaskClose(emitted)?.status, "completed");
   const report = session.pendingImageReports.get("job:image_1");
   assert.equal(report?.delivered, true);
-  assert.equal(report?.path, `${stem}.png`);
+  assert.deepEqual(report?.paths, [`${stem}.png`]);
 });

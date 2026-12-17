@@ -284,14 +284,16 @@ function backgroundResult(attributes: string, text: string) {
 
 function imageSyntheticMessage(input: {
   state: "completed" | "error";
-  path: string;
+  paths: string[];
   inboxId: string;
 }) {
   const jobId = "image_1";
-  const stem = input.path.replace(/\.[^.]+$/, "");
+  const stem = input.paths[0].replace(/\.[^.]+$/, "");
   const text =
     input.state === "completed"
-      ? `Image request finished. Saved image: ${input.path} (mock/image).`
+      ? input.paths.length === 1
+        ? `Image request finished. Saved image: ${input.paths[0]} (mock/image).`
+        : `Image request finished. Saved ${input.paths.length} images: ${input.paths.join(", ")} (mock/image).`
       : `Image request failed for ${stem}: mock failure.`;
   return {
     type: "synthetic",
@@ -387,7 +389,7 @@ export async function startImageTask(
 
 export type ImageReportOptions = {
   state?: "completed" | "error";
-  path?: string;
+  paths?: string[];
 };
 
 export async function imageReport(
@@ -395,12 +397,15 @@ export async function imageReport(
   options: ImageReportOptions = {},
 ) {
   const state = options.state ?? "completed";
-  const path = options.path ?? "/tmp/image.png";
   const inboxId = `msg_image_1_${state}`;
   await enqueueSynthetic(
     event,
     inboxId,
-    imageSyntheticMessage({ state, path, inboxId }),
+    imageSyntheticMessage({
+      state,
+      paths: options.paths ?? ["/tmp/image.png"],
+      inboxId,
+    }),
   );
   return { inboxId };
 }
@@ -410,11 +415,11 @@ export async function deliverImageReport(event: Event, inboxId: string) {
 }
 
 export function imageHistoryMessage(
-  options: { path?: string; inboxId?: string } = {},
+  options: { paths?: string[]; inboxId?: string } = {},
 ) {
   return imageSyntheticMessage({
     state: "completed",
-    path: options.path ?? "/tmp/image.png",
+    paths: options.paths ?? ["/tmp/image.png"],
     inboxId: options.inboxId ?? "msg_image_1_completed",
   });
 }

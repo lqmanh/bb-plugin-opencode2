@@ -8,9 +8,10 @@ shapes, not the semantics below. Docs: https://opencode.ai/v2/docs/build/client.
 Rules are `{action, resource, effect: allow|deny|ask}`. OpenCode merges agent
 and session rules, with the last match winning. `session.update` replaces the
 session ruleset. Permission actions are tool names; MCP tools use
-`<server>_<tool>`. BB sessions deny `automation_*` in every permission mode,
-which also hides an MCP server named `automation`. OpenCode automations stay
-available outside BB.
+`<server>_<tool>`. BB sessions deny `automation_*` in every permission mode
+(this also hides an MCP server named `automation`) and deny
+`opencode_session_create` and `opencode_session_prompt`; read-only session
+search and read stay available. OpenCode automations stay available outside BB.
 
 The bridge answers permission requests for the active turn, including a run
 woken by a report, and for background children after their parent turn. A
@@ -60,12 +61,13 @@ late completions are ignored.
 OpenCode 2.4.2 runs `generate_image` inside Code Mode by default, so only its
 synthetic report reaches BB. A direct top-level call still gets a thread-scoped
 `backgroundTask` (`taskType: local_image`) that survives the spawning turn. A
-completed report adds one turn-scoped `imageGeneration` row with the saved path.
-Without a task row, a completed image row has no prompt and uses the saved file
-name as its title, and an error report adds a failed row with the report's text.
-Stop cancels running image jobs for the session and its descendants. Duplicate
-reports add no row. On reconnect, synthetic history and `experimental.job.list`
-settle a task row, and assistant history recovers a missed job ID.
+completed report adds one turn-scoped `imageGeneration` row per saved file,
+including partial saves; the first row uses the job ID and extra rows append
+`:1`, `:2`, and so on. Without a task row, a completed image row has no prompt
+and uses the saved file name as its title, and an error report adds a failed row
+with the report's text. Duplicate reports add no row. On reconnect, synthetic
+history and `experimental.job.list` settle a task row, and assistant history
+recovers a missed job ID.
 
 After a reconnect, and when a thread starts, resumes, or forks, unsettled tasks
 reconcile per task. Shell tasks use `shell.get` for terminal status and exit;
@@ -83,9 +85,11 @@ is all-or-nothing, returns no count, and is exposed as a thread menu action. The
 host worker resolves the provider session through a registry shared with the
 provider bridge under the plugin runtime root.
 
-`thread/stop` with `interrupt` stops background work before the parent;
-`release` leaves OpenCode work alone. BB settles open rows after a worker
-restart and does not recreate them.
+`thread/stop` with `interrupt` stops background work before the parent. Stop
+cancels every running background job for the session and its descendants,
+whatever its kind, and waits briefly for cancelled subagents to settle because
+their reports can wake an idle parent. `release` leaves OpenCode work alone. BB
+settles open rows after a worker restart and does not recreate them.
 
 ## Diffs
 
@@ -258,20 +262,36 @@ catalog is invalid, this plugin attaches the skill's `SKILL.md` instead.
 OpenCode's `experimental` namespace holds working APIs that may change between
 minor releases. Used APIs have no fallback; check them on every OpenCode bump.
 
-| API                                                                                                                                | Status   | Notes                                                                                                                |
-| ---------------------------------------------------------------------------------------------------------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------- |
-| `experimental.mcp.add`, `remove`                                                                                                   | Used     | Register and remove the per-thread dynamic-tools MCP server.                                                         |
-| `experimental.session.instructions.entry.put`, `remove`                                                                            | Used     | Install BB instructions.                                                                                             |
-| `experimental.job.list`                                                                                                            | Used     | Lists image jobs for reconnect and Stop, including descendants; delivered jobs leave the list, so history is primary |
-| `experimental.job.cancel`                                                                                                          | Used     | Cancels a running image job when the thread stops.                                                                   |
-| `experimental.mcp.*` (other)                                                                                                       | Excluded | Management UI not needed.                                                                                            |
-| `experimental.config.update`                                                                                                       | Excluded | Only accepts `shell`; the global config is edited directly.                                                          |
-| `experimental.usage.limits`                                                                                                        | Excluded | Use [opencode-usage](https://github.com/lqmanh/opencode-usage) instead.                                              |
-| `experimental.session.stats`, `import`, `export`                                                                                   | Excluded | No BB surface.                                                                                                       |
-| `experimental.automation.*`                                                                                                        | Excluded | BB has its own automations.                                                                                          |
-| `experimental.artifacts.*`, `persistentPty.*`                                                                                      | Excluded | No matching BB surface, or overlaps BB terminals.                                                                    |
-| `experimental.generate.text`, `generate.image`, `decisions`, `voice.*`                                                             | Excluded | BB has its own services; not needed.                                                                                 |
-| `experimental.integration.wellknown.add`, `file.write/watch/unwatch`, `media.get`, `migration.v1.status`, `session.log/wait/skill` | Excluded | Not needed, or overlaps BB APIs.                                                                                     |
+**Used**
+
+- `experimental.mcp.add`, `remove`: Register and remove the per-thread
+  dynamic-tools MCP server.
+- `experimental.session.instructions.entry.put`, `remove`: Install BB
+  instructions.
+- `experimental.job.list`: Lists image jobs for reconnect and running jobs for
+  Stop, including descendants; delivered jobs leave the list, so history is
+  primary.
+- `experimental.job.cancel`: Cancels running jobs when a thread or subagent task
+  stops.
+- `experimental.session.wait`: Waits for cancelled nested subagents to settle
+  during Stop, bounded and best effort.
+
+**Excluded**
+
+- `experimental.mcp.*` (other): Management UI not needed.
+- `experimental.config.update`: Only accepts `shell`; the global config is
+  edited directly.
+- `experimental.usage.limits`: Use
+  [opencode-usage](https://github.com/lqmanh/opencode-usage) instead.
+- `experimental.session.stats`, `import`, `export`: No BB surface.
+- `experimental.automation.*`: BB has its own automations.
+- `experimental.artifacts.*`, `persistentPty.*`: No matching BB surface, or
+  overlaps BB terminals.
+- `experimental.generate.text`, `generate.image`, `decisions`, `voice.*`: BB has
+  its own services; not needed.
+- `experimental.integration.wellknown.add`, `file.write/watch/unwatch`,
+  `media.get`, `migration.v1.status`, `session.log/skill`: Not needed, or
+  overlaps BB APIs.
 
 ### Known gaps
 

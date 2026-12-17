@@ -942,8 +942,9 @@ export class OpenCodeEventRouter {
       return;
     const jobId = completion.jobId ?? completion.id;
     if (session.emittedImageReports.has(jobId)) return;
-    const path = completion.state === "completed" ? completion.path : undefined;
-    if (completion.state === "completed" && !path) return;
+    const paths =
+      completion.state === "completed" ? (completion.paths ?? []) : [];
+    if (completion.state === "completed" && paths.length === 0) return;
     const stem = completion.state === "error" ? completion.stem : undefined;
     const existing = session.pendingImageReports.get(key);
     const resolvedDelivered =
@@ -954,7 +955,7 @@ export class OpenCodeEventRouter {
       {
         jobId,
         state: completion.state,
-        ...(path ? { path } : {}),
+        ...(completion.state === "completed" ? { paths } : {}),
         ...(stem ? { stem } : {}),
         ...(completion.state === "error"
           ? { error: completion.text || IMAGE_FAILURE_TEXT }
@@ -992,31 +993,36 @@ export class OpenCodeEventRouter {
   ) {
     const task = this.imageTaskForJobId(session, report.jobId);
     const prompt = stringValue(task?.item.description);
-    const file = report.state === "completed" ? report.path : report.stem;
-    const row = imageGenerationRow({ prompt, file });
     const completed = report.state === "completed";
-    const item: RecordValue = completed
-      ? { ...row.item, path: report.path ?? null }
-      : { ...row.item, error: report.error || IMAGE_FAILURE_TEXT };
-    const key = itemKey(report.jobId, "image");
+    const files = completed ? (report.paths ?? []) : [report.stem];
     const providerTurnId = active.interaction.providerTurnId;
-    this.emit(session.bbThreadId, [
-      {
-        kind: "item.open",
-        key,
-        item: row.item,
-        presentation: row.presentation,
-        providerTurnId,
-      },
-      {
-        kind: "item.close",
-        key,
-        status: completed ? "completed" : "failed",
-        item,
-        presentation: row.presentation,
-        providerTurnId,
-      },
-    ]);
+    for (const [index, file] of files.entries()) {
+      const row = imageGenerationRow({ prompt, file });
+      const item: RecordValue = completed
+        ? { ...row.item, path: file ?? null }
+        : { ...row.item, error: report.error || IMAGE_FAILURE_TEXT };
+      const key = itemKey(
+        index === 0 ? report.jobId : `${report.jobId}:${index}`,
+        "image",
+      );
+      this.emit(session.bbThreadId, [
+        {
+          kind: "item.open",
+          key,
+          item: row.item,
+          presentation: row.presentation,
+          providerTurnId,
+        },
+        {
+          kind: "item.close",
+          key,
+          status: completed ? "completed" : "failed",
+          item,
+          presentation: row.presentation,
+          providerTurnId,
+        },
+      ]);
+    }
     rememberBoundedSet(session.emittedImageReports, report.jobId, 100);
   }
 
@@ -1513,7 +1519,7 @@ export class OpenCodeEventRouter {
             jobId: job.id,
             state,
             text: "",
-            ...(path ? { path } : {}),
+            ...(path ? { paths: [path] } : {}),
           },
           `job:${job.id}`,
           { delivered: true, skipSettled: true },

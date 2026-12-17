@@ -35,6 +35,11 @@ const docsReferenceItemId = `reference:${encodeReferenceId({
   alias: "docs",
 })}`;
 
+const crossSessionDenyRules = [
+  { action: "opencode_session_create", resource: "*", effect: "deny" },
+  { action: "opencode_session_prompt", resource: "*", effect: "deny" },
+];
+
 test("accept-edits asks for everything except reads, searches, and edits", () => {
   const rules = sessionPermissionRules({
     permissionMode: "accept-edits",
@@ -55,6 +60,8 @@ test("accept-edits asks for everything except reads, searches, and edits", () =>
   assert.equal(effect("edit"), "allow");
   assert.equal(effect("read"), "allow");
   assert.equal(effect("read", "*.env"), "ask");
+  for (const rule of crossSessionDenyRules)
+    assert.equal(effect(rule.action), rule.effect);
 });
 
 test("full mode allows everything and auto keeps OpenCode's agent rules", () => {
@@ -70,6 +77,7 @@ test("full mode allows everything and auto keeps OpenCode's agent rules", () => 
     [
       { action: "bb_opencode2_*", resource: "*", effect: "deny" },
       { action: "automation_*", resource: "*", effect: "deny" },
+      ...crossSessionDenyRules,
     ],
   );
 });
@@ -101,21 +109,24 @@ test("each session sees only its own BB tool server, and subagents are denied", 
     dynamicToolServer: "bb_opencode2_abc",
     dynamicToolNames: ["bb_echo"],
   });
-  assert.deepEqual(rules.slice(-4), [
+  assert.deepEqual(rules.slice(-6), [
     { action: "bb_opencode2_*", resource: "*", effect: "deny" },
     { action: "bb_opencode2_abc_*", resource: "*", effect: "allow" },
     { action: "subagent", resource: "*", effect: "deny" },
     { action: "automation_*", resource: "*", effect: "deny" },
+    ...crossSessionDenyRules,
   ]);
   // Without BB tools, other threads' servers are still hidden.
-  assert.deepEqual(
-    sessionPermissionRules({ permissionMode: "full", disableSubagents: false }),
-    [
-      { action: "*", resource: "*", effect: "allow" },
-      { action: "bb_opencode2_*", resource: "*", effect: "deny" },
-      { action: "automation_*", resource: "*", effect: "deny" },
-    ],
-  );
+  const full = sessionPermissionRules({
+    permissionMode: "full",
+    disableSubagents: false,
+  });
+  assert.deepEqual(full, [
+    { action: "*", resource: "*", effect: "allow" },
+    { action: "bb_opencode2_*", resource: "*", effect: "deny" },
+    { action: "automation_*", resource: "*", effect: "deny" },
+    ...crossSessionDenyRules,
+  ]);
 });
 
 test("permission replies send `decision`, with a message when rejecting", () => {

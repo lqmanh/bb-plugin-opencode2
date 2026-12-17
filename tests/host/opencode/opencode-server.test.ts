@@ -19,7 +19,11 @@ import {
   type OpenCodeRecord,
   type SessionState,
 } from "../../../src/host/types.ts";
-import { immediate, retryWithMockTimers } from "../../support/async.ts";
+import {
+  immediate,
+  nextTick,
+  retryWithMockTimers,
+} from "../../support/async.ts";
 
 const NO_USAGE = {
   input: 0,
@@ -569,12 +573,12 @@ test("backgrounds the OpenCode session for a live or persisted thread", async ()
   assert.deepEqual(calls, ["ses_live"]);
 });
 
-test("stops running background tasks and image jobs once", async () => {
+test("stops running background tasks and session jobs once", async () => {
   const removed: string[] = [];
   const interrupted: string[] = [];
   const canceled: string[] = [];
   const listed: ExperimentalJobListInput[] = [];
-  let imageLists = 0;
+  const listedSessions = new Set<string>();
   const closed: string[] = [];
   const server = new OpenCodeServer();
   const tasks = new Map([
@@ -614,12 +618,18 @@ test("stops running background tasks and image jobs once", async () => {
         },
       },
       experimental: {
+        session: {
+          wait: async () => {},
+        },
         job: {
           list: async (input: ExperimentalJobListInput) => {
             listed.push(input);
-            return input.sessionID === "ses_parent" && imageLists++ === 0
+            const sessionID = input.sessionID ?? "";
+            if (listedSessions.has(sessionID)) return [];
+            listedSessions.add(sessionID);
+            return sessionID === "ses_parent"
               ? [{ id: "image_1" }, { id: "image_code" }]
-              : [];
+              : [{ id: "child_job" }];
           },
           cancel: async ({ id }: { id: string }) => {
             canceled.push(id);
@@ -637,20 +647,24 @@ test("stops running background tasks and image jobs once", async () => {
   });
 
   await server.stopBackgroundTasks(session);
-  await server.cancelImageJobs("ses_parent");
+  await server.cancelSessionJobs("ses_parent");
   await server.stopBackgroundTasks(session);
-  await server.cancelImageJobs("ses_parent");
+  await server.cancelSessionJobs("ses_parent");
 
   assert.deepEqual(removed, ["shell_1"]);
   assert.deepEqual(interrupted, ["ses_child"]);
-  const listInput = {
-    sessionID: "ses_parent",
-    kind: "image",
+  const listInput = (sessionID: string) => ({
+    sessionID,
     status: "running",
     descendants: true,
-  };
-  assert.deepEqual(listed, [listInput, listInput]);
-  assert.deepEqual(canceled, ["image_1", "image_code"]);
+  });
+  assert.deepEqual(listed, [
+    listInput("ses_child"),
+    listInput("ses_child"),
+    listInput("ses_parent"),
+    listInput("ses_parent"),
+  ]);
+  assert.deepEqual(canceled, ["child_job", "image_1", "image_code"]);
   assert.deepEqual(closed, ["Thread stopped"]);
 });
 
@@ -675,6 +689,7 @@ test("stops only the requested background task", async () => {
     providerThreadId: "ses_parent",
     backgroundTasks: tasks,
   });
+  let childLists = 0;
   Object.assign(server, {
     api: createFakeOpenCodeApi({
       shell: {
@@ -688,13 +703,28 @@ test("stops only the requested background task", async () => {
         },
       },
       experimental: {
+        session: {
+          wait: async ({ sessionID }: { sessionID: string }) => {
+            calls.push(`wait:${sessionID}`);
+            await nextTick();
+            calls.push(`settled:${sessionID}`);
+          },
+        },
         job: {
           list: async (input: ExperimentalJobListInput) => {
             calls.push(`list:${input.sessionID}`);
-            return [{ id: "image_child" }];
+            return input.sessionID === "ses_child" && childLists++ === 0
+              ? [
+                  {
+                    kind: "subagent",
+                    id: "nested_job",
+                    childSessionID: "ses_nested",
+                  },
+                ]
+              : [];
           },
           cancel: async ({ id }: { id: string }) => {
-            calls.push(`image:${id}`);
+            calls.push(`job:${id}`);
           },
         },
       },
@@ -707,10 +737,15 @@ test("stops only the requested background task", async () => {
 
   assert.deepEqual(calls, [
     "shell:shell_1",
+    "list:ses_child",
+    "job:nested_job",
+    "wait:ses_nested",
+    "settled:ses_nested",
     "child:ses_child",
     "list:ses_child",
-    "image:image_child",
-    "image:image_1",
+    "wait:ses_child",
+    "settled:ses_child",
+    "job:image_1",
   ]);
   assert.deepEqual(
     [...tasks.values()].map((task) => task.settled),
@@ -725,6 +760,65 @@ test("stops only the requested background task", async () => {
   ] as const;
   for (const [familyId, error] of rejected)
     await assert.rejects(server.stopBackgroundTask(session, familyId), error);
+});
+
+test("a failed job list, cancel, or wait does not block stopping a task", async () => {
+  const calls: string[] = [];
+  const server = new OpenCodeServer();
+  const tasks = new Map<string, BackgroundTaskRecord>([
+    [
+      "bg:child",
+      backgroundTask("bg:child", {
+        kind: "subagent",
+        childSessionId: "ses_child",
+      }),
+    ],
+  ]);
+  const session = createTestSession({
+    providerThreadId: "ses_parent",
+    backgroundTasks: tasks,
+  });
+  let lists = 0;
+  Object.assign(server, {
+    api: createFakeOpenCodeApi({
+      session: {
+        interrupt: async ({ sessionID }: { sessionID: string }) => {
+          calls.push(`child:${sessionID}`);
+        },
+      },
+      experimental: {
+        session: {
+          wait: async () => {
+            throw new Error("wait failed");
+          },
+        },
+        job: {
+          list: async () => {
+            if (lists++ === 0)
+              return [
+                {
+                  kind: "subagent",
+                  id: "child_job",
+                  childSessionID: "ses_nested",
+                },
+              ];
+            throw new Error("list failed");
+          },
+          cancel: async () => {
+            throw new Error("cancel failed");
+          },
+        },
+      },
+    }),
+    eventRouter: {
+      stopBackgroundTask: () => {
+        calls.push("settled");
+      },
+    },
+  });
+
+  await server.stopBackgroundTask(session, "bg:child");
+  assert.deepEqual(calls, ["child:ses_child", "settled"]);
 });
 
 test("backgrounds a thread from the persisted session registry", async (t) => {

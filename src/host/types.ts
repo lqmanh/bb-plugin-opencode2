@@ -91,8 +91,8 @@ export type BackgroundTaskRecord = {
 export type PendingImageReport = {
   jobId: string;
   state: "completed" | "error";
-  /** The exact saved file for a completed report. */
-  path?: string;
+  /** Every saved file for a completed report. */
+  paths?: string[];
   /** The save stem an error report carries in its metadata. */
   stem?: string;
   error?: string;

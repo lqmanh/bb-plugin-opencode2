@@ -61,6 +61,15 @@ const AUTOMATION_DENY_RULE: PermissionRule = {
   effect: "deny",
 };
 
+/**
+ * Exact actions rather than an `opencode_session_*` glob, so the read-only
+ * `opencode_session_search` and `opencode_session_read` tools stay available.
+ */
+const CROSS_SESSION_DENY_RULES: readonly PermissionRule[] = [
+  { action: "opencode_session_create", resource: "*", effect: "deny" },
+  { action: "opencode_session_prompt", resource: "*", effect: "deny" },
+];
+
 // OpenCode evaluates the agent ruleset and then the session ruleset, and the
 // last matching rule wins. v2's `build` agent allows every action, so without
 // session rules OpenCode never asks and BB's permission modes do nothing.
@@ -88,7 +97,8 @@ const ACCEPT_EDITS_ALLOWED_ACTIONS = [
  *   always allowed instead of prompting twice.
  * - Disabled native subagents are denied outright, which OpenCode reports to
  *   the model as a tool error instead of interrupting the turn.
- * - OpenCode automations are always denied (see AUTOMATION_DENY_RULE).
+ * - OpenCode automations and cross-session create/prompt are always denied
+ *   (see AUTOMATION_DENY_RULE and CROSS_SESSION_DENY_RULES).
  */
 export function sessionPermissionRules(input: {
   permissionMode?: string;
@@ -133,7 +143,7 @@ export function sessionPermissionRules(input: {
       { action: "write", resource: "*", effect: "deny" },
       { action: "patch", resource: "*", effect: "deny" },
     );
-  rules.push(AUTOMATION_DENY_RULE);
+  rules.push(AUTOMATION_DENY_RULE, ...CROSS_SESSION_DENY_RULES);
   return rules;
 }
 

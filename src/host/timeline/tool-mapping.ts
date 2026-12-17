@@ -109,7 +109,8 @@ export type BackgroundCompletion = {
   childId?: string;
   state: BackgroundCompletionState;
   text: string;
-  path?: string;
+  /** Every saved file for a completed image report. */
+  paths?: string[];
   /** The save stem an image report carries in its metadata. */
   stem?: string;
   exit?: number;
@@ -194,8 +195,8 @@ export function parseBackgroundCompletion(
     tagAttribute(wrapper?.attributes ?? "", "state") ?? metadata.state,
   );
   const body = wrapper?.body ?? text.trim();
-  const path = image ? savedImagePathFromReport(body) : undefined;
   const stem = image?.stem;
+  const paths = image ? savedImagePathsFromReport(body, stem) : [];
   const exit =
     typeof metadata.exit === "number" && Number.isFinite(metadata.exit)
       ? metadata.exit
@@ -208,14 +209,26 @@ export function parseBackgroundCompletion(
     ...(childId ? { childId } : {}),
     state,
     text: body,
-    ...(path ? { path } : {}),
+    ...(paths.length > 0 ? { paths } : {}),
     ...(stem ? { stem } : {}),
     ...(exit !== undefined ? { exit } : {}),
     ...(metadata.timeout === true ? { timeout: true } : {}),
   };
 }
 
-const IMAGE_EXTENSIONS = [".png", ".jpg", ".jpeg", ".webp", ".gif"];
+const IMAGE_EXTENSIONS = [
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".webp",
+  ".gif",
+  ".svg",
+  ".avif",
+  ".heic",
+  ".heif",
+  ".bmp",
+  ".tiff",
+];
 
 export function savedImagePath(stem: string | undefined, cwd: string) {
   if (!stem) return undefined;
@@ -231,17 +244,26 @@ export function savedImagePath(stem: string | undefined, cwd: string) {
   return undefined;
 }
 
-function savedImagePathFromReport(text: string) {
-  const marker = "Saved image: ";
-  const index = text.indexOf(marker);
-  if (index < 0) return undefined;
-  const start = index + marker.length;
-  const end = text.indexOf("\n", start);
-  let value = text.slice(start, end < 0 ? undefined : end).trim();
-  const model = value.lastIndexOf(" (");
-  if (model > 0) value = value.slice(0, model);
-  value = value.replace(/\.$/, "").trim();
-  return value || undefined;
+function splitSavedImagePaths(list: string, count: number, stem?: string) {
+  const paths: string[] = [];
+  let rest = list;
+  for (let index = 1; stem && index < count; index++) {
+    const at = rest.indexOf(`, ${stem}-${index}.`);
+    if (at < 0) break;
+    paths.push(rest.slice(0, at));
+    rest = rest.slice(at + 2);
+  }
+  paths.push(rest);
+  return paths.length === count ? paths : [list.split(", ")[0]];
+}
+
+function savedImagePathsFromReport(text: string, stem?: string) {
+  const match =
+    /^(?:Image request finished\. )?Saved (?:image|(\d+)(?: of \d+)? images): (.+?) \([^()\r\n]+\)(?:\.\r?$|; stopped at )/m.exec(
+      text,
+    );
+  if (!match) return [];
+  return splitSavedImagePaths(match[2], Number(match[1] ?? 1), stem);
 }
 
 export function imageToolResult(rawMetadata: unknown, rawOutput?: unknown) {
