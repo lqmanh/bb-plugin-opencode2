@@ -1009,7 +1009,9 @@ export class OpenCodeServer {
         descendants: true,
       });
       await Promise.allSettled(
-        jobs.map((job) => api.experimental.job.cancel({ id: job.id })),
+        jobs.map((job) =>
+          api.experimental.job.cancel({ id: job.id, quiet: true }),
+        ),
       );
       const subagentSessions = jobs.flatMap((job) =>
         job.kind === "subagent" && job.childSessionID

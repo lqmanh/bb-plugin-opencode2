@@ -270,8 +270,9 @@ minor releases. Used APIs have no fallback; check them on every OpenCode bump.
 - `experimental.job.list`: Lists image jobs for reconnect and running jobs for
   Stop, including descendants; delivered jobs leave the list, so history is
   primary.
-- `experimental.job.cancel`: Cancels running jobs when a thread or subagent task
-  stops.
+- `experimental.job.cancel`: Cancels running jobs on Stop. Thread Stop passes
+  `quiet: true` so the agent isn't woken; a single task Stop does not, so the
+  agent learns the task stopped.
 - `experimental.session.wait`: Waits during Stop for cancelled nested subagents
   and the stopped subagent itself to settle, bounded and best effort.
 

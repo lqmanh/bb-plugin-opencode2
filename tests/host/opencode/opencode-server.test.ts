@@ -141,8 +141,8 @@ function stopApi(
           listed.push(input);
           return options.jobs?.(input, listCalls++) ?? [];
         },
-        cancel: async ({ id }: { id: string }) => {
-          calls.push(`job:${id}`);
+        cancel: async ({ id, quiet }: { id: string; quiet?: boolean }) => {
+          calls.push(`job:${id}${quiet ? ":quiet" : ""}`);
           if (options.failCancel) throw new Error("cancel failed");
         },
       },
@@ -666,9 +666,9 @@ test("stops running background tasks and session jobs once", async () => {
   assert.deepEqual(only("shell:"), ["shell:shell_1"]);
   assert.deepEqual(only("child:"), ["child:ses_child"]);
   assert.deepEqual(only("job:"), [
-    "job:child_job",
-    "job:image_1",
-    "job:image_code",
+    "job:child_job:quiet",
+    "job:image_1:quiet",
+    "job:image_code:quiet",
   ]);
   const listInput = (sessionID: string) => ({
     sessionID,
@@ -726,7 +726,7 @@ test("stops only the requested background task", async () => {
   assert.deepEqual(calls, [
     "shell:shell_1",
     "list:ses_child",
-    "job:nested_job",
+    "job:nested_job:quiet",
     "wait:ses_nested",
     "settled:ses_nested",
     "child:ses_child",
@@ -793,7 +793,7 @@ test("a failed job list, cancel, or wait does not block stopping a task", async 
   await server.stopBackgroundTask(session, "bg:child");
   assert.deepEqual(calls, [
     "list:ses_child",
-    "job:child_job",
+    "job:child_job:quiet",
     "wait:ses_nested",
     "child:ses_child",
     "list:ses_child",
