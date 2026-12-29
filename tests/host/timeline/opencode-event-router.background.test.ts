@@ -36,6 +36,11 @@ function childSession(overrides: OpenCodeRecord = {}) {
 
 const shellOutput = (output: string) => ({ data: { output } });
 
+const jobList = (jobs: OpenCodeRecord[] = []) => ({
+  job: { list: async () => jobs },
+});
+const runningChildJob = { kind: "subagent", childSessionID: "ses_child" };
+
 type Api = Parameters<typeof backgroundFixture>[0];
 
 async function reconcile(
@@ -434,6 +439,7 @@ test("reconciles subagent tasks from session state", async (t) => {
     name: string;
     get: (call: number) => OpenCodeRecord;
     active?: OpenCodeRecord;
+    jobs?: OpenCodeRecord[];
     close?: string;
     task?: string;
     summary?: string | null;
@@ -462,6 +468,11 @@ test("reconciles subagent tasks from session state", async (t) => {
       close: "interrupted",
       task: "stopped",
       summary: null,
+    },
+    {
+      name: "idle child whose own subagent still runs",
+      get: () => childSession({ outcome: "succeeded" }),
+      jobs: [runningChildJob],
     },
     {
       name: "busy child keeps stale outcome open",
@@ -527,6 +538,7 @@ test("reconciles subagent tasks from session state", async (t) => {
             get: async () => scenario.get(reads++),
             active: async () => scenario.active ?? {},
           },
+          experimental: jobList(scenario.jobs),
         }),
       );
 
@@ -626,15 +638,23 @@ test("opens a new task row when a follow-up job reports again", async () => {
   assert.equal(session.backgroundTasks.get("bg:call_second")?.settled, true);
 });
 
-test("settles a child that goes idle without reporting", async () => {
-  const { emitted, event, session } = backgroundFixture();
+test("settles an idle child without a report only once its job ends", async () => {
+  const jobs: OpenCodeRecord[] = [runningChildJob];
+  const { emitted, event, session } = backgroundFixture(
+    createFakeOpenCodeApi({ experimental: jobList(jobs) }),
+  );
+  const goIdle = () =>
+    withMockTimers(async () => {
+      await event("session.execution.succeeded", { sessionID: "ses_child" });
+      mock.timers.tick(1_100);
+    }).then(nextTick);
 
   await startSubagentTask(event);
-  await withMockTimers(async () => {
-    await event("session.execution.succeeded", { sessionID: "ses_child" });
-    assert.equal(backgroundTaskClose(emitted), undefined);
-    mock.timers.tick(1_100);
-  });
+  await goIdle();
+  assert.equal(backgroundTaskClose(emitted), undefined);
+
+  jobs.length = 0;
+  await goIdle();
 
   const close = backgroundTaskClose(emitted);
   assert.equal(close?.status, "completed");

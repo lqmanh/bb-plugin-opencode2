@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { mock } from "node:test";
@@ -24,6 +24,7 @@ import {
   nextTick,
   retryWithMockTimers,
 } from "../../support/async.ts";
+import { subagentReport } from "../timeline/opencode-event-router.fixture.ts";
 
 const NO_USAGE = {
   input: 0,
@@ -432,38 +433,59 @@ test("warns a running thread once when an MCP server needs sign-in", async (t) =
   assert.equal(warnings().length, 2);
 });
 
-test("serializes MCP registry mutations without dropping persisted entries", async (t) => {
-  const dataDir = await mkdtemp(join(tmpdir(), "opencode2-registry-"));
-  t.after(() => rm(dataDir, { recursive: true, force: true }));
-  const path = join(dataDir, "opencode2-mcp-registry.json");
-  const existing = { serverName: "bb_existing", cwd: "/existing" };
-  const entries = {
-    "session-a": { serverName: "bb_a", cwd: "/a" },
-    "session-b": { serverName: "bb_b", cwd: "/b" },
-    "session-c": { serverName: "bb_c", cwd: "/c" },
-  };
-  await writeFile(path, JSON.stringify({ existing }));
-
+test("keeps a thread's events in order without holding up other threads", async (t) => {
+  const output = captureBridgeDeltas();
+  t.after(() => {
+    sessionsByProviderId.clear();
+    output.restore();
+  });
+  let finishDiff!: (files: OpenCodeRecord[]) => void;
   const server = new OpenCodeServer();
-  server.setDataDir(dataDir);
-  await Promise.all(
-    Object.entries(entries).map(([id, entry]) =>
-      server.rememberMcpRegistration(id, entry),
-    ),
-  );
-  assert.deepEqual(JSON.parse(await readFile(path, "utf8")), {
-    existing,
-    ...entries,
+  Object.assign(server, {
+    api: createFakeOpenCodeApi({
+      session: {
+        diff: () =>
+          new Promise((resolve) => {
+            finishDiff = resolve;
+          }),
+      },
+    }),
   });
+  for (const id of ["ses_a", "ses_b"])
+    sessionsByProviderId.set(
+      id,
+      createTestSession({
+        bbThreadId: `thr_${id}`,
+        providerThreadId: id,
+        active: {
+          ...createActiveTurn(`turn_${id}`),
+          promptIds: new Set([`msg_${id}`]),
+          inputDelivered: true,
+        },
+      }),
+    );
+  const titles = () =>
+    output.deltas.flatMap((delta) =>
+      delta.kind === "thread.name" ? [delta.name] : [],
+    );
+  const rename = (sessionID: string, title: string) =>
+    server.dispatchEvent({
+      type: "session.renamed",
+      data: { sessionID, title },
+    });
 
-  await Promise.all([
-    server.forgetMcpRegistration("session-a"),
-    server.forgetMcpRegistration("session-b"),
-  ]);
-  assert.deepEqual(JSON.parse(await readFile(path, "utf8")), {
-    existing,
-    "session-c": entries["session-c"],
+  server.dispatchEvent({
+    type: "session.execution.succeeded",
+    data: { sessionID: "ses_a" },
   });
+  rename("ses_a", "after the turn");
+  rename("ses_b", "other thread");
+  await immediate();
+  assert.deepEqual(titles(), ["other thread"]);
+
+  finishDiff([]);
+  await immediate();
+  assert.deepEqual(titles(), ["other thread", "after the turn"]);
 });
 
 test("caches the command catalog until a command.updated event", async () => {
@@ -750,6 +772,41 @@ test("stops only the requested background task", async () => {
     await assert.rejects(server.stopBackgroundTask(session, familyId), error);
 });
 
+test("a child that reports completed while being stopped closes as stopped", async () => {
+  const task = backgroundTask("bg:child", {
+    kind: "subagent",
+    childSessionId: "ses_child",
+  });
+  const session = createTestSession({
+    providerThreadId: "ses_parent",
+    backgroundTasks: new Map([[task.id, task]]),
+  });
+  const server = new OpenCodeServer();
+  const { api } = stopApi();
+  const report = () =>
+    subagentReport((type, data) =>
+      server["eventRouter"].handleEvent({
+        type,
+        data: { sessionID: "ses_parent", ...data },
+      }),
+    );
+  Object.assign(server, { api, cancelSessionJobs: report });
+  sessionsByProviderId.set("ses_parent", session);
+  const { deltas, restore } = captureBridgeDeltas();
+  try {
+    await server.stopBackgroundTask(session, task.id);
+  } finally {
+    restore();
+    sessionsByProviderId.delete("ses_parent");
+  }
+
+  const closes = deltas.filter((delta) => delta.kind === "item.close");
+  assert.deepEqual(
+    closes.map((delta) => delta.item?.taskStatus),
+    ["stopped"],
+  );
+});
+
 test("a failed job list, cancel, or wait does not block stopping a task", async () => {
   const tasks = new Map<string, BackgroundTaskRecord>([
     [
@@ -809,9 +866,7 @@ test("retries an empty native skill list with the cold catalog budget", async ()
     calls += 1;
     return {
       data:
-        calls === 1
-          ? []
-          : [{ id: "review", location: "/skills/review/SKILL.md" }],
+        calls === 1 ? [] : [{ id: "review", path: "/skills/review/SKILL.md" }],
     };
   });
 

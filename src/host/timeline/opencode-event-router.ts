@@ -48,6 +48,7 @@ import {
   backgroundTaskKey,
   backgroundTaskTaskType,
   backgroundTaskUsage,
+  codeModePresentation,
   completionState,
   contentText,
   diffFileChanges,
@@ -117,9 +118,8 @@ const CHILD_SETTLE_STATES: Record<string, BackgroundCompletion["state"]> = {
  * with "Exit code: N (SIGNAME)".
  */
 export function shellExitCode(data: RecordValue): number | undefined {
-  const candidates = [inputRecord(data.metadata).exit, data.exitCode];
-  for (const value of candidates)
-    if (typeof value === "number" && Number.isInteger(value)) return value;
+  const { exit } = inputRecord(data.metadata);
+  if (typeof exit === "number" && Number.isInteger(exit)) return exit;
   const match = contentText(data.content).match(/Exit code: (-?\d+)/);
   return match ? Number(match[1]) : undefined;
 }
@@ -196,7 +196,10 @@ function addUsage(totals: UsageTotals, add: UsageTotals): UsageTotals {
   };
 }
 
-function maxUsage(current: UsageTotals, next: UsageTotals): UsageTotals {
+export function mergeUsageTotals(
+  current: UsageTotals,
+  next: UsageTotals,
+): UsageTotals {
   return {
     input: Math.max(current.input, next.input),
     output: Math.max(current.output, next.output),
@@ -204,13 +207,6 @@ function maxUsage(current: UsageTotals, next: UsageTotals): UsageTotals {
     cacheRead: Math.max(current.cacheRead, next.cacheRead),
     cacheWrite: Math.max(current.cacheWrite, next.cacheWrite),
   };
-}
-
-export function mergeUsageTotals(
-  current: UsageTotals,
-  next: UsageTotals,
-): UsageTotals {
-  return maxUsage(current, next);
 }
 
 function sameUsage(left: UsageTotals, right: UsageTotals) {
@@ -221,6 +217,10 @@ function sameUsage(left: UsageTotals, right: UsageTotals) {
     left.cacheRead === right.cacheRead &&
     left.cacheWrite === right.cacheWrite
   );
+}
+
+function eventSessionId(data: RecordValue) {
+  return stringValue(data.sessionID ?? inputRecord(data.form).sessionID);
 }
 
 function shellCompletionKey(shellId: string) {
@@ -264,10 +264,10 @@ function taskCompletion(
 
 function shellCompletion(
   shellId: string,
-  status: string,
-  exit: number | undefined,
+  shell: { status?: unknown; exit?: unknown },
   text: string,
 ): BackgroundCompletion {
+  const { status, exit } = shell;
   return {
     kind: "shell",
     id: shellId,
@@ -278,7 +278,7 @@ function shellCompletion(
           ? "error"
           : "completed",
     text,
-    ...(exit !== undefined ? { exit } : {}),
+    ...(typeof exit === "number" ? { exit } : {}),
     ...(status === "timeout" ? { timeout: true } : {}),
   };
 }
@@ -388,7 +388,7 @@ export function mergeChildUsage(
   cost?: number,
 ): boolean {
   const nextTokens = record.usage
-    ? maxUsage(record.usage.tokens, tokens)
+    ? mergeUsageTotals(record.usage.tokens, tokens)
     : tokens;
   const nextCost =
     cost === undefined
@@ -407,13 +407,11 @@ export function mergeChildUsage(
   return true;
 }
 
-function retryErrorCategory(error: RecordValue) {
-  const text =
-    `${stringValue(error.type) ?? ""} ${stringValue(error.message) ?? ""}`.toLowerCase();
-  if (/rate.?limit|429|too many requests/.test(text)) return "rate-limit";
-  if (/overload|529|503|unavailable/.test(text)) return "overloaded";
-  if (/timeout|connection|network|econn|socket/.test(text))
+function retryErrorCategory({ type, status }: RecordValue) {
+  if (type === "provider.rate-limit") return "rate-limit";
+  if (type === "provider.transport" || type === "provider.timeout")
     return "connection-failed";
+  if (status === 503 || status === 529) return "overloaded";
   return undefined;
 }
 
@@ -726,6 +724,10 @@ export class OpenCodeEventRouter {
     completion: BackgroundCompletion,
   ) {
     if (task.settled) return;
+    // Canceling a waiting child's own subagents first makes OpenCode report the
+    // child as completed.
+    if (task.stopping && completion.state !== "cancelled")
+      completion = taskCompletion(task, "cancelled", "Task stopped");
     this.cancelSettleTimer(task);
     task.settled = true;
     if (task.shellId) this.shellTaskOwners.delete(task.shellId);
@@ -791,23 +793,12 @@ export class OpenCodeEventRouter {
     reason: string,
   ): void {
     const task = session.backgroundTasks.get(familyId);
-    if (!task || task.settled) return;
-    this.settleBackgroundTask(
-      session,
-      task,
-      taskCompletion(task, "cancelled", reason),
-    );
+    if (task) this.cancelBackgroundTask(session, task, reason);
   }
 
-  interruptBackgroundTasks(session: SessionState, reason?: string) {
-    for (const task of session.backgroundTasks.values()) {
-      if (task.settled) continue;
-      this.settleBackgroundTask(
-        session,
-        task,
-        taskCompletion(task, "cancelled", reason ?? "Task interrupted"),
-      );
-    }
+  interruptBackgroundTasks(session: SessionState, reason: string) {
+    for (const task of session.backgroundTasks.values())
+      this.cancelBackgroundTask(session, task, reason);
   }
 
   clearBackgroundTasks(session: SessionState) {
@@ -854,17 +845,6 @@ export class OpenCodeEventRouter {
     for (const task of session.backgroundTasks.values())
       if (task.kind === "image" && task.jobId === jobId) return task;
     return undefined;
-  }
-
-  private handleImageReport(
-    session: SessionState,
-    completion: BackgroundCompletion,
-    inboxId: string,
-  ) {
-    this.absorbImageReport(session, completion, inboxId, {
-      delivered: false,
-      queueWithoutTask: true,
-    });
   }
 
   private absorbImageReport(
@@ -1020,7 +1000,7 @@ export class OpenCodeEventRouter {
       this.settleImageTask(session, task, "error", failure);
       return;
     }
-    const { jobId, stem } = imageToolResult(data.metadata, data.output);
+    const { jobId, stem } = imageToolResult(data.metadata);
     if (stem) task.imageStem = stem;
     if (!jobId) {
       this.settleImageTask(
@@ -1046,7 +1026,8 @@ export class OpenCodeEventRouter {
   /**
    * A report normally follows a child's idle execution event. Settle anyway
    * when the child finishes without reporting (`notify: false`), unless a
-   * report arrives first.
+   * report arrives first or its job still runs. A failed job read leaves the
+   * task open.
    */
   private scheduleChildSettle(
     session: SessionState,
@@ -1058,15 +1039,38 @@ export class OpenCodeEventRouter {
     if (!task || task.settled) return;
     this.cancelSettleTimer(task);
     const error = stringValue(inputRecord(data.error).message) ?? "";
-    task.settleTimer = setTimeout(() => {
+    const timer = setTimeout(async () => {
+      const running = await this.subagentJobRunning(session, childId).catch(
+        () => true,
+      );
+      // A report or new activity cancels the timer during the read.
+      if (task.settleTimer !== timer) return;
       task.settleTimer = undefined;
+      if (running) return;
       this.settleBackgroundTask(
         session,
         task,
         taskCompletion(task, state, error),
       );
     }, CHILD_REPORT_GRACE_MS);
-    task.settleTimer.unref?.();
+    task.settleTimer = timer;
+    timer.unref?.();
+  }
+
+  /**
+   * An idle child whose own subagents still run already has a final outcome,
+   * but its job runs until it reports.
+   */
+  private async subagentJobRunning(session: SessionState, childId: string) {
+    const api = await this.api();
+    const jobs = await api.experimental.job.list({
+      sessionID: session.providerThreadId,
+      kind: "subagent",
+      status: "running",
+    });
+    return jobs.some(
+      (job) => job.kind === "subagent" && job.childSessionID === childId,
+    );
   }
 
   private rememberShellOutput(
@@ -1081,7 +1085,7 @@ export class OpenCodeEventRouter {
   }
 
   private handleShellStarted(session: SessionState, data: RecordValue) {
-    const shell = inputRecord(data.shell ?? data.info);
+    const shell = inputRecord(data.shell);
     const shellId = stringValue(shell.id);
     const file = stringValue(shell.file);
     if (shellId && file) this.rememberShellOutput(session, shellId, file);
@@ -1093,62 +1097,35 @@ export class OpenCodeEventRouter {
     if (!shellId) return;
     const task = this.backgroundTaskForShell(session, shellId);
     if (!task || task.settled) return;
-    const status = stringValue(shell.status) ?? "exited";
-    const exit =
-      typeof shell.exit === "number" && Number.isFinite(shell.exit)
-        ? shell.exit
-        : undefined;
     this.settleBackgroundTask(
       session,
       task,
       shellCompletion(
         shellId,
-        status,
-        exit,
-        stringValue(data.output) ??
-          stringValue(inputRecord(data.output).output) ??
-          "",
+        shell,
+        stringValue(inputRecord(data.output).output) ?? "",
       ),
     );
   }
 
   private handleShellExited(data: RecordValue) {
     const shellId = stringValue(data.id);
-    if (!shellId) return;
-    const status = stringValue(data.status) ?? "exited";
-    const exit =
-      typeof data.exit === "number" && Number.isFinite(data.exit)
-        ? data.exit
-        : undefined;
+    const owner = shellId ? this.shellTaskOwners.get(shellId) : undefined;
+    const task = owner?.session.backgroundTasks.get(owner.taskId);
+    if (!shellId || !owner || !task || task.settled) return;
     const text =
-      status === "timeout"
+      data.status === "timeout"
         ? "Command timed out"
-        : status === "killed"
+        : data.status === "killed"
           ? "Command cancelled"
-          : exit !== undefined && exit !== 0
-            ? `Exited with code ${exit}`
+          : data.exit
+            ? `Exited with code ${data.exit}`
             : "";
-    const owner = this.shellTaskOwners.get(shellId);
-    if (owner) {
-      const task = owner.session.backgroundTasks.get(owner.taskId);
-      if (task && !task.settled)
-        this.settleBackgroundTask(
-          owner.session,
-          task,
-          shellCompletion(shellId, status, exit, text),
-        );
-      return;
-    }
-    for (const session of this.sessionLookup.values()) {
-      if (session.backgroundTasks.size === 0) continue;
-      const task = this.backgroundTaskForShell(session, shellId);
-      if (!task || task.settled) continue;
-      this.settleBackgroundTask(
-        session,
-        task,
-        shellCompletion(shellId, status, exit, text),
-      );
-    }
+    this.settleBackgroundTask(
+      owner.session,
+      task,
+      shellCompletion(shellId, data, text),
+    );
   }
 
   private handleShellCreated(data: RecordValue) {
@@ -1301,14 +1278,14 @@ export class OpenCodeEventRouter {
     this.settleBackgroundTask(
       session,
       task,
-      shellCompletion(shellId, shell.status, shell.exit, text),
+      shellCompletion(shellId, shell, text),
     );
   }
 
   /**
    * Read the child session and settle the task if it is gone or finished.
    * Returns false only when the child exists without a final outcome; a failed
-   * read returns true and leaves the task open.
+   * read or a job that still runs returns true and leaves the task open.
    */
   private async settleFinishedSubagent(
     session: SessionState,
@@ -1330,6 +1307,7 @@ export class OpenCodeEventRouter {
     }
     // A resumed child keeps its previous outcome while busy again.
     if (sessionRunning(child.time) || !child.outcome) return false;
+    if (await this.subagentJobRunning(session, childId)) return true;
     this.settleBackgroundTask(
       session,
       task,
@@ -1378,9 +1356,7 @@ export class OpenCodeEventRouter {
     const active = () =>
       (activeSessions ??= api.session.active().then(inputRecord));
 
-    const imageTasks: BackgroundTaskRecord[] = [];
-    for (const task of unsettled)
-      if (task.kind === "image") imageTasks.push(task);
+    const imageTasks = unsettled.filter((task) => task.kind === "image");
     const images = imageTasks.length
       ? this.reconcileImageTasks(session, imageTasks, api).catch(() => {})
       : undefined;
@@ -1391,7 +1367,7 @@ export class OpenCodeEventRouter {
           await this.reconcileShellTask(session, task, api);
         else await this.reconcileSubagentTask(session, task, api, active);
       } catch {
-        // A failed session.active read leaves only this task open.
+        // A failed session.active or job read leaves only this task open.
       }
     }
     if (images) await images;
@@ -1544,6 +1520,13 @@ export class OpenCodeEventRouter {
     );
   };
 
+  /** The registered session an event belongs to, resolving subagents to their parent. */
+  eventOwner(event: RecordValue): string | undefined {
+    const sessionId = eventSessionId(inputRecord(event.data));
+    if (!sessionId || this.sessionLookup.has(sessionId)) return sessionId;
+    return this.childSessions.get(sessionId)?.parentProviderThreadId;
+  }
+
   async handleEvent(event: RecordValue): Promise<void> {
     const data = inputRecord(event.data);
     const eventType = stringValue(event.type) ?? "";
@@ -1555,11 +1538,8 @@ export class OpenCodeEventRouter {
       this.handleShellExited(data);
       return;
     }
-    const form =
-      eventType === "form.created" ? inputRecord(data.form) : undefined;
-    const sessionId =
-      stringValue(data.sessionID) ??
-      (form ? stringValue(form.sessionID) : undefined);
+    const form = inputRecord(data.form);
+    const sessionId = eventSessionId(data);
     if (!sessionId) return;
     const session = this.sessionLookup.get(sessionId);
     const child = session ? undefined : this.childSessions.get(sessionId);
@@ -1569,13 +1549,13 @@ export class OpenCodeEventRouter {
     const childContext = childTask?.interaction;
     if (eventType === "form.created") {
       if (session?.active) {
-        this.interactions.handleCreatedForm(session, form ?? {}, sessionId);
+        this.interactions.handleCreatedForm(session, form, sessionId);
       } else if (childContext && childTask && parent) {
         this.childParentRef = childTask.id;
         try {
           this.interactions.handleCreatedForm(
             parent,
-            form ?? {},
+            form,
             sessionId,
             childContext,
           );
@@ -1646,7 +1626,10 @@ export class OpenCodeEventRouter {
           session.pendingReportIds.add(inboxId);
         const report = parseBackgroundCompletion(item.payload);
         if (report?.kind === "image")
-          this.handleImageReport(session, report, inboxId ?? report.id);
+          this.absorbImageReport(session, report, inboxId ?? report.id, {
+            delivered: false,
+            queueWithoutTask: true,
+          });
         else if (report) this.handleBackgroundReport(session, report);
       } else if (active) this.adoptCommandCheckpoint(active, inboxId);
     }
@@ -1723,130 +1706,7 @@ export class OpenCodeEventRouter {
     if (!active) return;
     if (eventType.startsWith("session.tool.") && !eventId) return;
     if (this.handleCompactionEvent(session, active, event.type, data)) return;
-    const assistantMessageId = stringValue(data.assistantMessageID);
-    const ordinal =
-      typeof data.ordinal === "number" && Number.isSafeInteger(data.ordinal)
-        ? data.ordinal
-        : undefined;
-    const textPartId =
-      assistantMessageId && ordinal !== undefined
-        ? `text:${assistantMessageId}:${ordinal}`
-        : undefined;
-    if (event.type === "session.text.started" && textPartId) {
-      const item = { type: "agentMessage", text: "" };
-      active.interaction.opened.set(textPartId, item);
-      this.emit(session.bbThreadId, [
-        {
-          kind: "item.open",
-          key: itemKey(textPartId, "agentMessage"),
-          item,
-          providerTurnId: active.interaction.providerTurnId,
-        },
-      ]);
-    }
-    if (
-      event.type === "session.text.delta" &&
-      textPartId &&
-      typeof data.delta === "string"
-    ) {
-      this.emit(session.bbThreadId, [
-        {
-          kind: "item.textDelta",
-          key: itemKey(textPartId, "agentMessage"),
-          channel: "agentMessage",
-          text: data.delta,
-          providerTurnId: active.interaction.providerTurnId,
-        },
-      ]);
-    }
-    if (
-      event.type === "session.text.ended" &&
-      textPartId &&
-      typeof data.text === "string"
-    ) {
-      const item = active.interaction.opened.get(textPartId) ?? {
-        type: "agentMessage",
-        text: data.text,
-      };
-      item.text = data.text;
-      active.interaction.opened.delete(textPartId);
-      this.emit(session.bbThreadId, [
-        {
-          kind: "item.textClose",
-          key: itemKey(textPartId, "agentMessage"),
-          channel: "agentMessage",
-          text: data.text,
-          providerTurnId: active.interaction.providerTurnId,
-        },
-        {
-          kind: "item.close",
-          key: itemKey(textPartId, "agentMessage"),
-          status: "completed",
-          item,
-          providerTurnId: active.interaction.providerTurnId,
-        },
-      ]);
-    }
-    const reasoningPartId =
-      assistantMessageId && ordinal !== undefined
-        ? `reasoning:${assistantMessageId}:${ordinal}`
-        : undefined;
-    if (event.type === "session.reasoning.started" && reasoningPartId) {
-      const item = { type: "reasoning", summary: [], content: [] };
-      active.interaction.opened.set(reasoningPartId, item);
-      this.emit(session.bbThreadId, [
-        {
-          kind: "item.open",
-          key: itemKey(reasoningPartId, "reasoningText"),
-          item,
-          providerTurnId: active.interaction.providerTurnId,
-        },
-      ]);
-    }
-    if (
-      event.type === "session.reasoning.delta" &&
-      reasoningPartId &&
-      typeof data.delta === "string"
-    ) {
-      this.emit(session.bbThreadId, [
-        {
-          kind: "item.textDelta",
-          key: itemKey(reasoningPartId, "reasoningText"),
-          channel: "reasoningText",
-          text: data.delta,
-          providerTurnId: active.interaction.providerTurnId,
-        },
-      ]);
-    }
-    if (
-      event.type === "session.reasoning.ended" &&
-      reasoningPartId &&
-      typeof data.text === "string"
-    ) {
-      const item = active.interaction.opened.get(reasoningPartId) ?? {
-        type: "reasoning",
-        summary: [],
-        content: [],
-      };
-      item.content = [data.text];
-      active.interaction.opened.delete(reasoningPartId);
-      this.emit(session.bbThreadId, [
-        {
-          kind: "item.textClose",
-          key: itemKey(reasoningPartId, "reasoningText"),
-          channel: "reasoningText",
-          text: data.text,
-          providerTurnId: active.interaction.providerTurnId,
-        },
-        {
-          kind: "item.close",
-          key: itemKey(reasoningPartId, "reasoningText"),
-          status: "completed",
-          item,
-          providerTurnId: active.interaction.providerTurnId,
-        },
-      ]);
-    }
+    if (this.handleStreamedPart(session, active, eventType, data)) return;
     if (event.type === "session.tool.input.started") {
       const toolName = stringValue(data.name);
       if (eventId && toolName) active.pendingTools.set(eventId, toolName);
@@ -1858,9 +1718,7 @@ export class OpenCodeEventRouter {
     if (event.type === "session.tool.called") {
       const name = active.pendingTools.get(eventId);
       if (name) {
-        const input = inputRecord(
-          data.input ?? parseInputText(active.pendingInput.get(eventId)),
-        );
+        const input = inputRecord(data.input);
         // Subagents and image jobs always run in the background.
         const background =
           (isSubagentTool(name) && !session.disableSubagents) ||
@@ -1875,25 +1733,11 @@ export class OpenCodeEventRouter {
             active.interaction.providerTurnId,
           );
         } else {
-          const row = sessionToolRow(session, name, input);
-          if (row.item.type === "delegation")
-            (row.item as RecordValue).childRef = eventId;
-          active.interaction.opened.set(eventId, row.item);
-          const touched = touchedPaths(name, input);
-          if (touched.length) active.touchedFiles.set(eventId, touched);
-          this.emit(session.bbThreadId, [
-            {
-              kind: "item.open",
-              key: itemKey(eventId, "tool"),
-              item: row.item,
-              presentation: row.presentation,
-              providerTurnId: active.interaction.providerTurnId,
-            },
-          ]);
+          this.openToolRow(session, active, eventId, name, input);
           // OpenCode's question tool blocks forever waiting on an interactive
           // form that no TUI will answer in a BB thread. Relay it to BB's
           // native question UI instead (see handleQuestion).
-          if (name.toLowerCase() === "question") {
+          if (name === "question") {
             void this.interactions
               .handleQuestion(session, active, eventId)
               .catch(() => {});
@@ -1931,13 +1775,8 @@ export class OpenCodeEventRouter {
         forgetToolCall(active, eventId);
         return;
       }
-      const name =
-        active.pendingTools.get(eventId) ??
-        stringValue(data.name) ??
-        "OpenCode tool";
-      const input = inputRecord(
-        data.input ?? parseInputText(active.pendingInput.get(eventId)),
-      );
+      const name = active.pendingTools.get(eventId) ?? "OpenCode tool";
+      const input = parseInputText(active.pendingInput.get(eventId));
       const output = contentText(data.content);
       const error = inputRecord(data.error);
       if (task?.kind === "image") {
@@ -1985,7 +1824,7 @@ export class OpenCodeEventRouter {
         return;
       }
       const foreground = active.interaction.opened.get(eventId);
-      const toolName = foreground?.type === "command" ? "bash" : name;
+      const toolName = foreground?.type === "command" ? "shell" : name;
       const run =
         event.type === "session.tool.success"
           ? backgroundRunMetadata(toolName, metadata)
@@ -2019,31 +1858,16 @@ export class OpenCodeEventRouter {
       }
       let item = active.interaction.opened.get(eventId);
       if (!item) {
-        const row = sessionToolRow(session, name, input);
-        if (row.item.type === "delegation")
-          (row.item as RecordValue).childRef = eventId;
-        item = row.item;
-        active.interaction.opened.set(eventId, item);
-        const touched = touchedPaths(name, input);
-        if (touched.length) active.touchedFiles.set(eventId, touched);
+        item = this.openToolRow(session, active, eventId, name, input);
         active.pendingTools.delete(eventId);
         active.pendingInput.delete(eventId);
-        this.emit(session.bbThreadId, [
-          {
-            kind: "item.open",
-            key: itemKey(eventId, "tool"),
-            item,
-            presentation: row.presentation,
-            providerTurnId: active.interaction.providerTurnId,
-          },
-        ]);
       }
       if (item.type === "delegation") {
         item.summary =
           event.type === "session.tool.success"
             ? output.trim()
             : toolFailureError(
-                isSubagentTool(name) ? name : "subagent",
+                "subagent",
                 session.disableSubagents,
                 stringValue(error.message),
               );
@@ -2083,6 +1907,9 @@ export class OpenCodeEventRouter {
             ? { resultText: item.result }
             : {}),
           item,
+          ...(item.type === "tool" && metadata.toolCalls
+            ? { presentation: codeModePresentation(metadata.toolCalls) }
+            : {}),
           providerTurnId: active.interaction.providerTurnId,
         },
       ]);
@@ -2300,6 +2127,87 @@ export class OpenCodeEventRouter {
     return true;
   }
 
+  /** Text and reasoning parts share one started, delta, ended lifecycle. */
+  private handleStreamedPart(
+    session: SessionState,
+    active: ActiveTurn,
+    eventType: string,
+    data: RecordValue,
+  ) {
+    const [, kind, phase] =
+      /^session\.(text|reasoning)\.(started|delta|ended)$/.exec(eventType) ??
+      [];
+    if (!kind) return false;
+    const messageId = stringValue(data.assistantMessageID);
+    if (!messageId || !Number.isSafeInteger(data.ordinal)) return true;
+    const partId = `${kind}:${messageId}:${data.ordinal}`;
+    const channel = kind === "text" ? "agentMessage" : "reasoningText";
+    const key = itemKey(partId, channel);
+    const { opened, providerTurnId } = active.interaction;
+    const newItem = (): RecordValue =>
+      kind === "text"
+        ? { type: "agentMessage", text: "" }
+        : { type: "reasoning", summary: [], content: [] };
+    if (phase === "started") {
+      const item = newItem();
+      opened.set(partId, item);
+      this.emit(session.bbThreadId, [
+        { kind: "item.open", key, item, providerTurnId },
+      ]);
+    } else if (phase === "delta" && typeof data.delta === "string") {
+      this.emit(session.bbThreadId, [
+        {
+          kind: "item.textDelta",
+          key,
+          channel,
+          text: data.delta,
+          providerTurnId,
+        },
+      ]);
+    } else if (phase === "ended" && typeof data.text === "string") {
+      const item = opened.get(partId) ?? newItem();
+      if (kind === "text") item.text = data.text;
+      else item.content = [data.text];
+      opened.delete(partId);
+      this.emit(session.bbThreadId, [
+        {
+          kind: "item.textClose",
+          key,
+          channel,
+          text: data.text,
+          providerTurnId,
+        },
+        { kind: "item.close", key, status: "completed", item, providerTurnId },
+      ]);
+    }
+    return true;
+  }
+
+  private openToolRow(
+    session: SessionState,
+    active: ActiveTurn,
+    eventId: string,
+    name: string,
+    input: RecordValue,
+  ) {
+    const row = sessionToolRow(session, name, input);
+    const item: RecordValue = row.item;
+    if (item.type === "delegation") item.childRef = eventId;
+    active.interaction.opened.set(eventId, item);
+    const touched = touchedPaths(name, input);
+    if (touched.length) active.touchedFiles.set(eventId, touched);
+    this.emit(session.bbThreadId, [
+      {
+        kind: "item.open",
+        key: itemKey(eventId, "tool"),
+        item,
+        presentation: row.presentation,
+        providerTurnId: active.interaction.providerTurnId,
+      },
+    ]);
+    return item;
+  }
+
   private handleCompactionEvent(
     session: SessionState,
     active: ActiveTurn,
@@ -2332,7 +2240,7 @@ export class OpenCodeEventRouter {
     }
 
     const error =
-      stringValue(data.error?.message ?? data.error) ??
+      stringValue(inputRecord(data.error).message) ??
       "OpenCode context compaction failed";
     const manualCompaction = active.manualCompaction;
     if (manualCompaction) {

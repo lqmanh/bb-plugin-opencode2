@@ -45,7 +45,10 @@ import {
   modelRefFromOptions,
   sameModelRef,
 } from "../opencode/models.ts";
-import { steerAcceptedDelta } from "../opencode/opencode-requests.ts";
+import {
+  dynamicMcpServerName,
+  steerAcceptedDelta,
+} from "../opencode/opencode-requests.ts";
 import {
   installationRun,
   installationStatus,
@@ -222,7 +225,6 @@ async function prepareTurnInput(
   ]);
   const body = promptBody(bodyInput, {
     configuredSkillNames,
-    disableSubagents: session.disableSubagents,
     nativeSkills,
     nativeSkillRoots: openCodeServer.bbCatalogRoots(),
     skillFiles: configuredSkillFiles,
@@ -792,17 +794,15 @@ async function handle(request: RecordValue) {
         // No local session (another host worker owns the thread, or this
         // worker restarted since setup): still remove the per-session MCP
         // bridge so OpenCode does not keep a dead server entry behind.
-        const orphan =
-          await openCodeServer.lookupMcpRegistration(providerThreadId);
+        const registered = await openCodeServer.lookupSessionRegistration(
+          params.threadId,
+        );
         const api = await openCodeServer.api().catch(() => undefined);
-        if (orphan && api) {
-          try {
-            await removeMcpServer(api, orphan);
-            await openCodeServer.forgetMcpRegistration(providerThreadId);
-          } catch {
-            // Keep the registry entry so a later discard can retry.
-          }
-        }
+        if (api && registered?.providerThreadId === providerThreadId)
+          await removeMcpServer(api, {
+            serverName: dynamicMcpServerName(providerThreadId),
+            cwd: registered.cwd,
+          }).catch(() => {});
         if (api)
           await api.session
             .remove({ sessionID: providerThreadId })

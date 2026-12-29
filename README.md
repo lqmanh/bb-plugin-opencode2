@@ -7,7 +7,7 @@ its own tool execution; BB provides the thread, timeline, and UI.
 ## Requirements
 
 - BB 0.48.1 or newer
-- OpenCode v2.4.1 or newer (`opencode2` on the host's `PATH`)
+- OpenCode v2.7.0 or newer (`opencode2` on the host's `PATH`)
 - A model provider connected in OpenCode (`opencode2 auth login`)
 
 ## Install
@@ -23,13 +23,13 @@ bb plugin install git:https://github.com/lqmanh/bb-plugin-opencode2.git
 - **Models and agents:** workspace model discovery, reasoning variants, primary
   agents, and BB's `/plan` mode.
 - **Tools and permissions:** accept-edits, auto, and full permission modes;
-  native questions and supported forms; BB dynamic tools; OpenCode MCP Code
-  Mode; `bb` on `PATH` in shells.
+  native questions and supported forms; BB dynamic tools; OpenCode Code Mode;
+  `bb` on `PATH` in shells.
 - **Skills:** OpenCode's skills in BB's `/` menu, plus opt-in native BB skills
   through [`opencode-bb-skills`](opencode-bb-skills/).
 - **References:** OpenCode references in the composer's `@` menu.
-- **Timeline and usage:** reads, searches, commands, diffs, background tasks,
-  session usage, and provider usage from
+- **Timeline and usage:** reads, searches, commands, diffs, generated images,
+  background tasks, session usage, and provider usage from
   [opencode-usage](https://github.com/lqmanh/opencode-usage).
 - **Recovery:** reconnects settle turns from OpenCode's state; external archive,
   deletion, or moves produce a clear error.
@@ -63,8 +63,8 @@ bb plugin types
 npm run check
 ```
 
-`npm run check` formats, typechecks, builds, and runs the test suites. To try a
-local checkout, run `bb plugin install .`.
+`npm run check` checks formatting, typechecks, builds, and runs the test suites.
+To try a local checkout, run `bb plugin install .`.
 
 See [docs/architecture.md](docs/architecture.md) and
 [docs/opencode-v2.md](docs/opencode-v2.md) for design and OpenCode behavior.

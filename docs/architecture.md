@@ -29,7 +29,7 @@ resumable from another host worker.
 BB dynamic tools use a per-session local MCP process. OpenCode sees the tools;
 the bridge checks the calling session and a token before forwarding calls to BB.
 An unchanged tool catalog keeps the live MCP child across repeated session
-setup. Discarding the thread removes its OpenCode registration; a persisted
+setup. Discarding the thread removes its OpenCode registration; the session
 registry lets another host worker clean up too.
 
 OpenCode shells run under the shared service. Its environment is fixed at
@@ -89,7 +89,7 @@ docs/           Developer documentation
 - **Archive state is mirrored, not inferred.** External archive, deletion, or
   moves block later turns with a clear error.
 - **Forms use BB's question UI only when their schema fits.** Unsupported forms
-  are cancelled with a model-facing message.
+  are canceled with a model-facing message.
 - **Child usage is merged into the parent.** Child tokens and cost count toward
   the thread; the parent's context meter stays parent-only.
 

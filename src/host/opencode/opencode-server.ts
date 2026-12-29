@@ -80,7 +80,6 @@ import { lookupPlugin } from "./plugin-lookup.ts";
 
 type RecordValue = OpenCodeRecord;
 
-const MCP_REGISTRY_FILE = "opencode2-mcp-registry.json";
 const SESSION_REGISTRY_FILE = "opencode2-session-registry.json";
 
 const CATALOG_TTL_MS = 60_000;
@@ -101,11 +100,7 @@ const RECONCILE_SETTLE_MS = 5_000;
 const STOP_SETTLE_TIMEOUT_MS = 3_000;
 
 function isBusyError(error: unknown) {
-  return (
-    isConflictError(error) ||
-    isSessionBusyError(error) ||
-    /409|busy/i.test(errorMessage(error))
-  );
+  return isConflictError(error) || isSessionBusyError(error);
 }
 
 const BUSY_RETRY_ATTEMPTS = 5;
@@ -131,8 +126,6 @@ export type OpenCodeModelCatalog = {
   entries: Map<string, ModelCatalogEntry>;
 };
 
-export type McpBridgeRegistration = { serverName: string; cwd: string };
-
 export type OpenCodeCommand = {
   name: string;
   description: string;
@@ -142,9 +135,9 @@ type CatalogCache<T> = Map<string, { at: number; result: Promise<T> }>;
 
 type PrimaryAgent = { id: string; description?: string };
 
-type NativeSkill = { id: string; path?: string };
+type NativeSkill = { id: string; path: string };
 
-function skillPaths(skills: NativeSkill[]): Map<string, string | undefined> {
+function skillPaths(skills: NativeSkill[]): Map<string, string> {
   return new Map(skills.map((skill) => [skill.id, skill.path] as const));
 }
 
@@ -480,7 +473,7 @@ export class OpenCodeServer {
   ): Promise<boolean> {
     if (expectedNames.size === 0) return true;
     const roots = this.bbCatalogRoots();
-    const isReady = (skills: Map<string, string | undefined>) =>
+    const isReady = (skills: Map<string, string>) =>
       [...expectedNames].every((name) => {
         const path = skills.get(name);
         return path !== undefined && pathUnderRoots(path, roots);
@@ -510,118 +503,11 @@ export class OpenCodeServer {
     return false;
   }
 
-  // Tracks per-session MCP bridges so discard can remove OpenCode's
-  // registration even when this worker holds no session state (another host
-  // worker owns the thread, or this worker restarted since setup). Entries
-  // persist to the host data dir; a failed DELETE keeps its entry for retry.
-  private mcpRegistry = new Map<string, McpBridgeRegistration>();
   private readonly mcpWaiters = new Map<
     string,
     Set<{ check(): Promise<void> }>
   >();
   private readonly mcpSignInWarned = new Set<string>();
-  private mcpRegistryLoaded = false;
-  private mcpRegistryOperation: Promise<void> = Promise.resolve();
-
-  private mcpRegistryPath() {
-    return this.dataDir ? join(this.dataDir, MCP_REGISTRY_FILE) : undefined;
-  }
-
-  private async withMcpRegistryLock<T>(operation: () => Promise<T>) {
-    const result = this.mcpRegistryOperation.then(operation, operation);
-    this.mcpRegistryOperation = result.then(
-      () => undefined,
-      () => undefined,
-    );
-    return result;
-  }
-
-  private async loadMcpRegistry() {
-    if (this.mcpRegistryLoaded) return;
-    this.mcpRegistryLoaded = true;
-    const path = this.mcpRegistryPath();
-    if (!path) return;
-    try {
-      const parsed: unknown = JSON.parse(await readFile(path, "utf8"));
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        for (const [key, value] of Object.entries(
-          parsed as Record<string, unknown>,
-        )) {
-          const record = value as Record<string, unknown> | null;
-          if (
-            record &&
-            typeof record.serverName === "string" &&
-            typeof record.cwd === "string"
-          ) {
-            this.mcpRegistry.set(key, {
-              serverName: record.serverName,
-              cwd: record.cwd,
-            });
-          }
-        }
-      }
-    } catch {
-      // Missing or corrupt registry: treat as empty and rebuild from here.
-    }
-  }
-
-  async rememberMcpRegistration(
-    providerThreadId: string,
-    entry: McpBridgeRegistration,
-  ) {
-    await this.withMcpRegistryLock(async () => {
-      await this.loadMcpRegistry();
-      const previous = this.mcpRegistry.get(providerThreadId);
-      this.mcpRegistry.set(providerThreadId, entry);
-      try {
-        await this.writeMcpRegistry();
-      } catch (error) {
-        if (previous) this.mcpRegistry.set(providerThreadId, previous);
-        else this.mcpRegistry.delete(providerThreadId);
-        throw error;
-      }
-    });
-  }
-
-  async forgetMcpRegistration(providerThreadId: string) {
-    await this.forgetMcpRegistrations([providerThreadId]);
-  }
-
-  async forgetMcpRegistrations(providerThreadIds: readonly string[]) {
-    await this.withMcpRegistryLock(async () => {
-      await this.loadMcpRegistry();
-      const previous = new Map<string, McpBridgeRegistration>();
-      for (const providerThreadId of providerThreadIds) {
-        const entry = this.mcpRegistry.get(providerThreadId);
-        if (entry) previous.set(providerThreadId, entry);
-        this.mcpRegistry.delete(providerThreadId);
-      }
-      try {
-        await this.writeMcpRegistry();
-      } catch (error) {
-        for (const [providerThreadId, entry] of previous) {
-          this.mcpRegistry.set(providerThreadId, entry);
-        }
-        throw error;
-      }
-    });
-  }
-
-  async lookupMcpRegistration(
-    providerThreadId: string,
-  ): Promise<McpBridgeRegistration | undefined> {
-    return this.withMcpRegistryLock(async () => {
-      await this.loadMcpRegistry();
-      return this.mcpRegistry.get(providerThreadId);
-    });
-  }
-
-  private async writeMcpRegistry() {
-    const path = this.mcpRegistryPath();
-    if (!path || !this.dataDir) return;
-    await writeJsonFileAtomic(path, Object.fromEntries(this.mcpRegistry));
-  }
-
   private sessionRegistryOperation: Promise<void> = Promise.resolve();
 
   /**
@@ -1040,8 +926,14 @@ export class OpenCodeServer {
       // subagent after the job settles; wait for those sessions to settle
       // before interrupting the child, cancel again for any work it started
       // in between, and wait for the child itself to settle.
+      task.stopping = true;
       await this.cancelSessionJobs(task.childSessionId);
-      await api.session.interrupt({ sessionID: task.childSessionId });
+      try {
+        await api.session.interrupt({ sessionID: task.childSessionId });
+      } catch (error) {
+        task.stopping = false;
+        throw error;
+      }
       await this.cancelSessionJobs(task.childSessionId);
       await this.waitForSessions([task.childSessionId], api);
     }
@@ -1130,12 +1022,7 @@ export class OpenCodeServer {
 
   private async sessionGone(session: SessionState, reason: string) {
     this.markThreadBroken(session.bbThreadId, reason);
-    await this.forgetDetachedSession(session);
-  }
-
-  private async forgetDetachedSession(session: SessionState) {
     await this.forgetSessionRegistration(session.bbThreadId).catch(() => {});
-    await this.forgetMcpRegistration(session.providerThreadId).catch(() => {});
   }
 
   /**
@@ -1176,33 +1063,23 @@ export class OpenCodeServer {
       const result = await api.agent.list({ location: { directory: cwd } });
       return Array.isArray(result.data) ? result.data : [];
     });
-    return data.flatMap((value: unknown) => {
-      const agent = inputRecord(value);
-      const id = stringValue(agent.id ?? agent.name);
-      if (!id || agent.hidden === true || agent.mode === "subagent") return [];
-      const description = stringValue(agent.description);
-      return [{ id, ...(description ? { description } : {}) }];
-    });
+    return data.flatMap(({ id, description, hidden, mode }) =>
+      hidden || mode === "subagent"
+        ? []
+        : [{ id, ...(description ? { description } : {}) }],
+    );
   }
 
   /** Skills OpenCode discovered for a workspace: ID and SKILL.md path. */
   async nativeSkills(cwd: string): Promise<NativeSkill[]> {
     const api = await this.api();
-    const result = await api.skill.list({ location: { directory: cwd } });
-    return (Array.isArray(result.data) ? result.data : []).flatMap(
-      (value: unknown) => {
-        const skill = inputRecord(value);
-        const id = stringValue(skill.id ?? skill.name);
-        if (!id) return [];
-        const path = stringValue(skill.location ?? skill.path);
-        return [{ id, ...(path ? { path } : {}) }];
-      },
-    );
+    const { data } = await api.skill.list({ location: { directory: cwd } });
+    return data.map(({ id, path }) => ({ id, path }));
   }
 
   async nativeSkillsState(
     cwd: string,
-  ): Promise<Map<string, string | undefined> | undefined> {
+  ): Promise<Map<string, string> | undefined> {
     try {
       return skillPaths(await this.nativeSkills(cwd));
     } catch {
@@ -1477,11 +1354,7 @@ export class OpenCodeServer {
         }
         connectedBefore = true;
         for await (const event of api.event.subscribe({ signal })) {
-          try {
-            await this.handleEvent(inputRecord(event));
-          } catch {
-            // Ignore malformed or unsupported provider events.
-          }
+          this.dispatchEvent(inputRecord(event));
         }
       } catch {
         if (this.client && !signal.aborted) {
@@ -1489,6 +1362,34 @@ export class OpenCodeServer {
         }
       }
     }
+  }
+
+  private readonly eventQueues = new Map<string, Promise<unknown>>();
+
+  /**
+   * Handle events in order within a thread without letting a slow one, such as
+   * the turn diff read at the end of a turn, hold up other threads. An event
+   * without a known thread may depend on any queued one, so it waits for all.
+   */
+  dispatchEvent(event: RecordValue): void {
+    const owner = this.eventRouter.eventOwner(event);
+    const key = owner ?? "";
+    const pending = owner
+      ? this.eventQueues.get(owner)
+      : this.eventQueues.size > 0
+        ? Promise.all(this.eventQueues.values())
+        : undefined;
+    const handled = (
+      pending
+        ? pending.then(() => this.handleEvent(event))
+        : this.handleEvent(event)
+    )
+      // Ignore malformed or unsupported provider events.
+      .catch(() => {})
+      .then(() => {
+        if (this.eventQueues.get(key) === handled) this.eventQueues.delete(key);
+      });
+    this.eventQueues.set(key, handled);
   }
 
   private async reconcileChildSessionsForSessions(): Promise<void> {

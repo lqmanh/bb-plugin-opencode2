@@ -112,14 +112,34 @@ test("maps a read of a directory to BB's native file-list row", () => {
 });
 
 test("maps OpenCode searches and commands to native BB rows", () => {
+  for (const [tool, mode] of [
+    ["grep", "content"],
+    ["glob", "path"],
+  ])
+    assert.deepEqual(
+      toolRow(tool, { pattern: "needle", path: "src" }, "/repo").item,
+      { type: "search", mode, query: "needle", path: "src" },
+    );
   assert.equal(
-    toolRow("grep", { pattern: "needle" }, "/repo").item.type,
-    "search",
-  );
-  assert.equal(
-    toolRow("bash", { command: "pnpm test" }, "/repo").item.type,
+    toolRow("shell", { command: "pnpm test" }, "/repo").item.type,
     "command",
   );
+});
+
+test("maps OpenCode todos to BB plan steps, titled by the current one", () => {
+  const todos = ["completed", "pending", "in_progress", "cancelled"].map(
+    (status) => ({ content: `${status} step`, status }),
+  );
+  const row = toolRow("todowrite", { todos }, "/repo");
+  assert.deepEqual(row.item, {
+    type: "planSteps",
+    steps: [
+      { step: "completed step", status: "completed" },
+      { step: "pending step", status: "pending" },
+      { step: "in_progress step", status: "active" },
+    ],
+  });
+  assert.equal(row.presentation?.title, "in_progress step");
 });
 
 test("extracts touched files from write/edit/patch inputs", () => {
@@ -140,15 +160,7 @@ test("extracts touched files from write/edit/patch inputs", () => {
   assert.deepEqual(touchedPaths("shell", { command: "ls" }), []);
 });
 
-test("leaves prompts unchanged and surfaces the subagent warning on failure", () => {
-  const off = promptBody([{ type: "text", text: "hello" }], {
-    disableSubagents: true,
-  });
-  assert.equal(off.text, "hello");
-  const on = promptBody([{ type: "text", text: "hello" }], {
-    disableSubagents: false,
-  });
-  assert.equal(on.text, "hello");
+test("surfaces the subagent warning on failure", () => {
   assert.match(
     toolFailureError("subagent", true, "Permission denied"),
     /Native subagents/,

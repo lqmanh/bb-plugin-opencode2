@@ -169,10 +169,6 @@ async function installDynamicTools(session: SessionState) {
     // after setup would not see BB's tools. Wait until it can. This runs only
     // when the server is (re)registered, not on every turn.
     await openCodeServer.waitForMcpServer(proxy.serverName, session.cwd);
-    await openCodeServer.rememberMcpRegistration(session.providerThreadId, {
-      serverName: proxy.serverName,
-      cwd: session.cwd,
-    });
   } catch (error) {
     proxy.close();
     session.dynamicToolProxy = undefined;
@@ -184,13 +180,7 @@ export async function releaseDynamicTools(
   session: SessionState,
   reason: string,
 ) {
-  const removed = await releaseSessionTools(session, reason, () =>
-    openCodeServer.api(),
-  );
-  if (!removed) return;
-  await openCodeServer
-    .forgetMcpRegistration(session.providerThreadId)
-    .catch(() => {});
+  await releaseSessionTools(session, reason, () => openCodeServer.api());
 }
 
 async function installSessionInstructions(session: SessionState) {
@@ -473,10 +463,7 @@ export async function shutdownSessions(reason: string): Promise<void> {
     removals.length > 0
       ? await openCodeServer.api().catch(() => undefined)
       : undefined;
-  const removedIds = api ? await removeMcpServers(api, removals) : [];
-  if (removedIds.length > 0) {
-    await openCodeServer.forgetMcpRegistrations(removedIds);
-  }
+  if (api) await removeMcpServers(api, removals);
 }
 
 /**

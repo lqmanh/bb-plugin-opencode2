@@ -83,6 +83,8 @@ export type BackgroundTaskRecord = {
   imageStem?: string;
   /** A child that may finish without reporting; settle after it goes idle. */
   settleTimer?: ReturnType<typeof setTimeout>;
+  /** Stop is canceling this subagent's work. */
+  stopping?: boolean;
 };
 
 /** A terminal image waiting for delivery to the agent. */
@@ -284,7 +286,7 @@ export function resetReportWake(session: SessionState, suppress: boolean) {
 }
 
 export function isSubagentTool(name: string): boolean {
-  return name.toLowerCase() === "subagent";
+  return name === "subagent";
 }
 
 export function stringValue(value: unknown): string | undefined {

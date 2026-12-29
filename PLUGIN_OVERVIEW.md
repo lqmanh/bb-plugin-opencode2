@@ -7,6 +7,9 @@ model, and work in BB's usual interface.
   stop, rename, and `/compact`.
 - **Commands and plan mode:** OpenCode's slash commands in BB's `/` menu;
   `/plan` runs on OpenCode's `plan` agent.
+- **References:** OpenCode references in the composer's `@` menu.
+- **Background work:** subagents and background shells run as task rows, each
+  with its own Stop action. Generated images appear in the timeline.
 - **Permissions and questions:** accept-edits, auto, and full modes; OpenCode
   questions and supported forms use BB's native question UI.
 - **Agents, tools, and cost:** pick an OpenCode primary agent; agent changes
@@ -18,7 +21,7 @@ model, and work in BB's usual interface.
 
 ## Requirements
 
-- OpenCode v2.4.1 or newer, with `opencode2` on the host's `PATH`
+- OpenCode v2.7.0 or newer, with `opencode2` on the host's `PATH`
 - At least one model provider connected in OpenCode (`opencode2 auth login`)
 
 ## Good to know

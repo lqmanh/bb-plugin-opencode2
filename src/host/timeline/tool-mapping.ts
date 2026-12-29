@@ -7,7 +7,6 @@ import {
   experimental_presentationTitle as presentationTitle,
   experimental_searchPresentation as searchPresentation,
   experimental_toolPresentation as toolPresentation,
-  experimental_webFetchPresentation as webFetchPresentation,
   experimental_webSearchPresentation as webSearchPresentation,
   experimental_withTitle as withTitle,
   LOCAL_BASH_TASK_TYPE,
@@ -33,11 +32,11 @@ export const LOCAL_IMAGE_TASK_TYPE = "local_image";
 export const BACKGROUND_TASK_PREFIX = "bg:";
 
 function isShellTool(name: string) {
-  return ["bash", "shell"].includes(name.toLowerCase());
+  return name === "shell";
 }
 
 export function isImageTool(name: string) {
-  return name.toLowerCase() === "generate_image";
+  return name === "generate_image";
 }
 
 function shellCommand(input: OpenCodeRecord) {
@@ -117,23 +116,19 @@ function tagAttribute(attributes: string, name: string) {
   return match?.[1];
 }
 
+/** An unknown state counts as an error, so a problem never reads as success. */
 export function completionState(value: unknown): BackgroundCompletion["state"] {
-  switch (stringValue(value)?.toLowerCase()) {
+  switch (value) {
     case "running":
-      return "running";
+    case "cancelled":
+      return value;
     case "completed":
     case "succeeded":
       return "completed";
-    case "error":
-    case "failed":
-      return "error";
-    case "cancelled":
-    case "canceled":
-    case "killed":
     case "interrupted":
       return "cancelled";
     default:
-      return "completed";
+      return "error";
   }
 }
 
@@ -258,12 +253,11 @@ function savedImagePathsFromReport(text: string, stem?: string) {
   return splitSavedImagePaths(match[2], Number(match[1] ?? 1), stem);
 }
 
-export function imageToolResult(rawMetadata: unknown, rawOutput?: unknown) {
+export function imageToolResult(rawMetadata: unknown) {
   const metadata = inputRecord(rawMetadata);
-  const output = inputRecord(rawOutput);
   return {
-    jobId: stringValue(metadata.jobID) ?? stringValue(output.id),
-    stem: stringValue(metadata.path) ?? stringValue(output.path),
+    jobId: stringValue(metadata.jobID),
+    stem: stringValue(metadata.path),
   };
 }
 
@@ -440,25 +434,45 @@ function fileReadRow(path: string) {
   };
 }
 
+/** BB has no cancelled step status, so cancelled todos leave the plan. */
 function todoSteps(input: RecordValue) {
-  const todos = Array.isArray(input.todos) ? input.todos : undefined;
-  if (!todos) return undefined;
-  const steps = todos
-    .map((value: unknown) => {
+  return (Array.isArray(input.todos) ? input.todos : []).flatMap(
+    (value: unknown) => {
       const todo = inputRecord(value);
       const step = stringValue(todo.content);
-      if (!step) return undefined;
+      if (!step || todo.status === "cancelled") return [];
       const status =
         todo.status === "completed"
           ? ("completed" as const)
-          : ("pending" as const);
-      return { step, status };
-    })
-    .filter(
-      (step): step is { step: string; status: "completed" | "pending" } =>
-        step !== undefined,
-    );
-  return steps.length ? steps : undefined;
+          : todo.status === "in_progress"
+            ? ("active" as const)
+            : ("pending" as const);
+      return [{ step, status }];
+    },
+  );
+}
+
+/**
+ * OpenCode lists the calls a Code Mode run made in `metadata.toolCalls`. The
+ * title names them; they are not separate rows because BB renders any nested
+ * item as a subagent's work.
+ */
+export function codeModePresentation(toolCalls?: unknown) {
+  const counts = new Map<string, number>();
+  for (const call of Array.isArray(toolCalls) ? toolCalls : []) {
+    const tool = stringValue(inputRecord(call).tool);
+    if (tool) counts.set(tool, (counts.get(tool) ?? 0) + 1);
+  }
+  const names = [...counts].map(([tool, count]) =>
+    count > 1 ? `${tool} ×${count}` : tool,
+  );
+  return withTitle(
+    {
+      icon: { glyph: "Code" },
+      label: { pending: "Running code", completed: "Ran code" },
+    },
+    presentationTitle(names.join(", ")),
+  );
 }
 
 function patchPaths(input: RecordValue) {
@@ -466,7 +480,7 @@ function patchPaths(input: RecordValue) {
   if (!patchText) return undefined;
   const out: string[] = [];
   for (const match of patchText.matchAll(
-    /^\*\*\*\s+(?:Add File|Update File|Move to|Delete File|Rename to):\s*(.+?)\s*$/gm,
+    /^\*\*\*\s+(?:Add File|Update File|Move to|Delete File):\s*(.+?)\s*$/gm,
   )) {
     const file = match[1].trim();
     if (file) out.push(file);
@@ -481,14 +495,32 @@ function patchTitle(input: RecordValue) {
 }
 
 export function touchedPaths(name: string, rawInput: unknown): string[] {
-  const tool = name.toLowerCase();
   const input = inputRecord(rawInput);
-  if (["write", "edit"].includes(tool)) {
+  if (["write", "edit"].includes(name)) {
     const path = stringValue(input.path);
     return path ? [path] : [];
   }
-  if (tool === "patch") return patchPaths(input) ?? [];
+  if (name === "patch") return patchPaths(input) ?? [];
   return [];
+}
+
+/** Name a tool call by its most telling text argument. */
+function argumentTitle(input: OpenCodeRecord) {
+  return presentationTitle(
+    firstInputString(input, [
+      "description",
+      "command",
+      "query",
+      "pattern",
+      "url",
+      "prompt",
+      "text",
+      "title",
+      "name",
+      "path",
+      ...Object.keys(input),
+    ]) ?? "",
+  );
 }
 
 /**
@@ -506,24 +538,16 @@ export function dynamicToolRow(
   const toolName = name.slice(prefix.length);
   const tool = tools.find((candidate) => candidate.name === toolName);
   const input = inputRecord(rawInput);
-  const fallbackTitle = presentationTitle(
-    Object.values(input).find(
-      (value): value is string =>
-        typeof value === "string" && value.trim().length > 0,
-    ) ?? "",
-  );
   return {
     item: { type: "tool", tool: toolName, args: input },
-    presentation: tool?.presentation ?? {
-      ...toolPresentation(toolName),
-      ...(fallbackTitle ? { title: fallbackTitle } : {}),
-    },
+    presentation:
+      tool?.presentation ??
+      withTitle(toolPresentation(toolName), argumentTitle(input)),
   };
 }
 
-export function toolRow(name: string, rawInput: unknown, cwd: string) {
+export function toolRow(tool: string, rawInput: unknown, cwd: string) {
   const input = inputRecord(rawInput);
-  const tool = name.toLowerCase();
   const path = stringValue(input.path);
 
   if (tool === "read" && path) {
@@ -531,24 +555,12 @@ export function toolRow(name: string, rawInput: unknown, cwd: string) {
     return fileReadRow(path);
   }
 
-  if (tool === "grep") {
+  if (tool === "grep" || tool === "glob") {
+    const mode = tool === "grep" ? "content" : "path";
     const query = stringValue(input.pattern) ?? "";
     return {
-      item: {
-        type: "search",
-        mode: "content",
-        query,
-        ...(path ? { path } : {}),
-      },
-      presentation: searchPresentation({ mode: "content", query }),
-    };
-  }
-
-  if (tool === "glob") {
-    const query = stringValue(input.pattern) ?? path ?? "";
-    return {
-      item: { type: "search", mode: "path", query },
-      presentation: searchPresentation({ mode: "path", query }),
+      item: { type: "search", mode, query, ...(path ? { path } : {}) },
+      presentation: searchPresentation({ mode, query }),
     };
   }
 
@@ -558,15 +570,15 @@ export function toolRow(name: string, rawInput: unknown, cwd: string) {
       item: {
         type: "command",
         command,
-        cwd: firstInputString(input, ["workdir", "cwd"]) ?? cwd,
+        cwd: stringValue(input.workdir) ?? cwd,
       },
-      presentation: {
-        icon: { glyph: "Terminal" },
-        label: { pending: "Running command", completed: "Ran command" },
-        ...(presentationTitle(command)
-          ? { title: presentationTitle(command) }
-          : {}),
-      },
+      presentation: withTitle(
+        {
+          icon: { glyph: "Terminal" },
+          label: { pending: "Running command", completed: "Ran command" },
+        },
+        presentationTitle(command),
+      ),
     };
   }
 
@@ -578,15 +590,6 @@ export function toolRow(name: string, rawInput: unknown, cwd: string) {
     };
   }
 
-  if (tool === "webfetch") {
-    const url = stringValue(input.url);
-    if (url)
-      return {
-        item: { type: "webFetch", url, pattern: null },
-        presentation: webFetchPresentation(url),
-      };
-  }
-
   if (["write", "edit", "patch"].includes(tool)) {
     const title =
       tool === "patch"
@@ -595,17 +598,19 @@ export function toolRow(name: string, rawInput: unknown, cwd: string) {
           ? presentationTitle(path)
           : undefined;
     return {
-      item: { type: "tool", tool: name, args: input },
-      presentation: {
-        icon: { glyph: "Toolbox" },
-        label: { pending: `Writing file`, completed: `Wrote file` },
-        suppress: true,
-        ...(title ? { title } : {}),
-      },
+      item: { type: "tool", tool, args: input },
+      presentation: withTitle(
+        {
+          icon: { glyph: "Toolbox" },
+          label: { pending: "Writing file", completed: "Wrote file" },
+          suppress: true,
+        },
+        title,
+      ),
     };
   }
 
-  if (isSubagentTool(name)) {
+  if (isSubagentTool(tool)) {
     // Rendered as BB's native delegation row. The router fills in the child
     // session once OpenCode reports it; until then the call ID stands in.
     return {
@@ -619,35 +624,27 @@ export function toolRow(name: string, rawInput: unknown, cwd: string) {
   }
 
   if (tool === "skill") {
-    const title = presentationTitle(stringValue(input.id) ?? "");
     return {
-      item: { type: "tool", tool: name, args: input },
-      presentation: {
-        icon: { glyph: "Toolbox" },
-        label: { pending: "Loading skill", completed: "Loaded skill" },
-        ...(title ? { title } : {}),
-      },
+      item: { type: "tool", tool, args: input },
+      presentation: withTitle(
+        {
+          icon: { glyph: "Toolbox" },
+          label: { pending: "Loading skill", completed: "Loaded skill" },
+        },
+        presentationTitle(stringValue(input.id) ?? ""),
+      ),
     };
   }
 
   if (tool === "todowrite") {
     const steps = todoSteps(input);
-    if (steps) {
+    if (steps.length)
       return {
         item: { type: "planSteps", steps },
-        presentation: planStepsPresentation(
-          steps.map((step) => ({
-            ...step,
-            status:
-              step.status === "completed"
-                ? ("completed" as const)
-                : ("active" as const),
-          })),
-        ),
+        presentation: planStepsPresentation(steps),
       };
-    }
     return {
-      item: { type: "tool", tool: name, args: input },
+      item: { type: "tool", tool, args: input },
       presentation: {
         icon: { glyph: "Toolbox" },
         label: { pending: "Updating tasks", completed: "Updated tasks" },
@@ -662,62 +659,26 @@ export function toolRow(name: string, rawInput: unknown, cwd: string) {
     const first = questions
       ?.map((value: unknown) => stringValue(inputRecord(value).question))
       .find(Boolean);
-    const title = presentationTitle(first ?? "");
     return {
-      item: { type: "tool", tool: name, args: input },
-      presentation: {
-        icon: { glyph: "Toolbox" },
-        label: { pending: "Asking question", completed: "Asked question" },
-        ...(title ? { title } : {}),
-      },
-    };
-  }
-
-  // OpenCode Code Mode: the model runs code against `tools.<server>.<tool>`.
-  // The title names the tools it calls. Those calls are not separate rows:
-  // BB renders any nested item as a subagent's work.
-  if (tool === "execute" && typeof input.code === "string") {
-    const calls = [
-      ...new Set(
-        [...input.code.matchAll(/tools\.([\w$]+)\.([\w$]+)/g)].map(
-          (match) => `${match[1]}.${match[2]}`,
-        ),
+      item: { type: "tool", tool, args: input },
+      presentation: withTitle(
+        {
+          icon: { glyph: "Toolbox" },
+          label: { pending: "Asking question", completed: "Asked question" },
+        },
+        presentationTitle(first ?? ""),
       ),
-    ];
-    const title = presentationTitle(calls.join(", "));
-    return {
-      item: { type: "tool", tool: name, args: input },
-      presentation: {
-        icon: { glyph: "Code" },
-        label: { pending: "Running code", completed: "Ran code" },
-        ...(title ? { title } : {}),
-      },
     };
   }
 
-  const fallbackTitle = presentationTitle(
-    firstInputString(input, [
-      "description",
-      "command",
-      "query",
-      "pattern",
-      "url",
-      "prompt",
-      "text",
-      "title",
-      "name",
-    ]) ??
-      path ??
-      Object.values(input).find(
-        (v): v is string => typeof v === "string" && v.trim().length > 0,
-      ) ??
-      "",
-  );
+  if (tool === "execute")
+    return {
+      item: { type: "tool", tool, args: input },
+      presentation: codeModePresentation(),
+    };
+
   return {
-    item: { type: "tool", tool: name, args: input },
-    presentation: {
-      ...toolPresentation(name),
-      ...(fallbackTitle ? { title: fallbackTitle } : {}),
-    },
+    item: { type: "tool", tool, args: input },
+    presentation: withTitle(toolPresentation(tool), argumentTitle(input)),
   };
 }

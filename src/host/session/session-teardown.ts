@@ -14,28 +14,20 @@ export type McpServerRef = {
   cwd: string;
 };
 
-export type SessionMcpServer = McpServerRef & {
-  providerThreadId: string;
-};
-
 /**
  * Settle pending BB tool calls and close the session's MCP proxy. Returns the
- * server to remove from OpenCode; the caller owns its registry entry.
+ * server to remove from OpenCode.
  */
 export function stopDynamicTools(
   session: SessionState,
   reason: string,
-): SessionMcpServer | undefined {
+): McpServerRef | undefined {
   dynamicToolCallRouter.resolve(session.dynamicToolScope, reason);
   const proxy = session.dynamicToolProxy;
   if (!proxy) return undefined;
   session.dynamicToolProxy = undefined;
   proxy.close();
-  return {
-    providerThreadId: session.providerThreadId,
-    serverName: proxy.serverName,
-    cwd: session.cwd,
-  };
+  return { serverName: proxy.serverName, cwd: session.cwd };
 }
 
 export async function removeMcpServer(
@@ -53,43 +45,34 @@ export async function removeMcpServer(
 }
 
 /**
- * Close the session's dynamic tools and remove their OpenCode server. Returns
- * whether the removal succeeded; failures are left to the caller's registry
- * policy.
+ * Close the session's dynamic tools and remove their OpenCode server, best
+ * effort.
  */
 export async function releaseSessionTools(
   session: SessionState,
   reason: string,
   api: OpenCodeApi,
-): Promise<boolean> {
+): Promise<void> {
   const server = stopDynamicTools(session, reason);
-  if (!server) return false;
-  try {
-    const client = await api();
-    await removeMcpServer(client, server);
-    return true;
-  } catch {
-    return false;
-  }
+  if (!server) return;
+  await api()
+    .then((client) => removeMcpServer(client, server))
+    .catch(() => {});
 }
 
-/** Remove every server in parallel, returning the IDs that were removed. */
+/** Remove every server in parallel, best effort. */
 export async function removeMcpServers(
   client: OpenCodeClient,
-  servers: readonly SessionMcpServer[],
-): Promise<string[]> {
-  const results = await Promise.allSettled(
-    servers.map(async (server) => {
-      await removeMcpServer(
+  servers: readonly McpServerRef[],
+): Promise<void> {
+  await Promise.allSettled(
+    servers.map((server) =>
+      removeMcpServer(
         client,
         server,
         AbortSignal.timeout(MCP_REMOVE_TIMEOUT_MS),
-      );
-      return server.providerThreadId;
-    }),
-  );
-  return results.flatMap((result) =>
-    result.status === "fulfilled" ? [result.value] : [],
+      ),
+    ),
   );
 }
 

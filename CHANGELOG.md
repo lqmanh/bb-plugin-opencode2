@@ -7,48 +7,42 @@ All notable changes to this plugin are documented here. The format follows
 
 ### Added
 
-- A BB skills plugin status row in Settings.
 - OpenCode references in the composer's `@` menu.
-- Subagent reports open a BB turn, including one that arrives as its parent turn
-  ends. Reports from children stopped by Stop wait for the next user action.
-- OpenCode image generation renders every saved image from a report, including
-  partial saves, in the turn that receives it, shows failed Code Mode images as
-  failed rows, and settles a missed report on reconnect; a direct call also gets
-  a running task row.
-- Stop cancels every running job for a thread or subagent task, including nested
-  subagents and image jobs, and waits briefly for cancelled subagents to settle.
-- Each background task row has its own Stop action; skill changes apply without
-  restarting OpenCode; and a running thread warns once when an MCP server needs
-  sign-in.
+- Subagent reports wake an idle thread, and BB opens a turn to show the reply.
+- Generated images appear in the timeline, and failed ones show an error.
+- Each background task has its own Stop action. Stopping a thread also stops
+  nested subagents and image jobs.
+- Settings shows the status of the BB skills plugin.
+- A running thread warns once when an MCP server needs sign-in.
 
 ### Changed
 
-- Requires OpenCode 2.4.1 or newer.
-- Thread setup no longer waits an extra second for the BB tool server, and a
-  server that never connects is abandoned after five seconds instead of 35.
-- Each subagent opens a background task row; `state="running"` keeps it open and
-  a final state settles it. Subagents started by a subagent count toward usage
-  and show permissions and forms under the top-level task.
-- BB sessions deny OpenCode automations (`automation_*`) and cross-session
-  create and prompt, keeping read-only session search and read; automations stay
-  available outside BB.
-- Settings finds the `opencode-usage` plugin by ID or package and prefers a
-  working entry over a failed one; other implementations of its RPC still supply
-  Provider usage but show as Not installed in Settings.
+- Requires OpenCode 2.7.0 or newer.
+- Every subagent has its own background task row. Nested subagents count toward
+  usage and show permissions and forms under the top-level task.
+- Agents in BB threads can't use OpenCode automations or create, prompt, or
+  change other OpenCode sessions, including through Code Mode. Reading sessions
+  still works.
+- Finished Code Mode rows show which tools ran and how often.
+- Threads wait at most 5 seconds for BB's tool server instead of 35, and no
+  longer wait an extra second once it connects.
+- Skill changes apply without restarting OpenCode.
+- Settings finds the `opencode-usage` plugin by ID or package. Other
+  implementations still supply usage but show as Not installed.
 
 ### Fixed
 
-- A cold or stale model selection can no longer switch the OpenCode session to a
-  model the workspace does not have. The turn fails with a clear
-  unavailable-model error, resume/fork/rewind keep the session usable, and a
-  booting location's model catalog is allowed to settle before BB caches it.
-- Resuming, forking, or rewinding a thread after its environment moved now moves
-  the OpenCode session to the thread's workspace, so BB dynamic tools stay
-  available.
-- Cold-start races since OpenCode 2.2.7 could show the usage source as Not
-  installed, list no agents, or report native skills as not ready.
-- `agent.updated` now refreshes the Agent option.
-- A failed usage plugin now reports its error.
+- Choosing a model the workspace doesn't have fails the turn with a clear error
+  instead of switching the session to it.
+- Threads whose environment moved keep their BB tools when resumed, forked, or
+  rewound.
+- A starting OpenCode no longer shows missing agents, skills, or usage.
+- The Agent option updates when OpenCode's agents change.
+- A failed usage plugin shows its error.
+- A thread finishing its turn no longer pauses live updates in other threads.
+- Discarding a thread set up by another worker removes its BB tool server from
+  OpenCode.
+- Task lists show the current task as active and hide canceled ones.
 
 ## [1.6.0] - 2026-11-05
 

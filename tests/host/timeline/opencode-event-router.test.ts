@@ -420,9 +420,10 @@ test("shows a Code Mode execute as one code row without nested rows", async () =
   await event("session.tool.progress", {
     metadata: { toolCalls: [{ ...call, status: "running" }] },
   });
+  const done = { ...call, status: "completed" };
   await event("session.tool.success", {
     content: [{ type: "text", text: '"HELLO"' }],
-    metadata: { toolCalls: [{ ...call, status: "completed" }] },
+    metadata: { toolCalls: [done, { ...done, tool: "fetch" }, done] },
   });
   // BB renders any item with a parentRef as a subagent's work.
   assert.equal(emitted.filter((delta) => delta.key?.parentRef).length, 0);
@@ -434,7 +435,8 @@ test("shows a Code Mode execute as one code row without nested rows", async () =
     ],
   );
   assert.equal(emitted[0].presentation.label.completed, "Ran code");
-  assert.equal(emitted[0].presentation.title, "cm_echo.shout");
+  assert.equal(emitted[0].presentation.title, undefined);
+  assert.equal(emitted[1].presentation.title, "cm_echo.shout ×2, fetch");
 });
 
 test("adopts a command's inbox message as the turn checkpoint", async () => {

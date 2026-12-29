@@ -38,6 +38,10 @@ OpenCode's own registry, so project and MCP commands work too. BB archive and
 unarchive are mirrored to the session; external archive, deletion, or moves
 explain the problem on the next turn.
 
+Agents in BB threads can read other OpenCode sessions but not create, prompt, or
+change them, and can't use OpenCode automations. Use `bb thread spawn` and BB
+automations instead.
+
 Session settings apply from the next turn; `nativeSkills` applies immediately.
 Provider usage comes from
 [opencode-usage](https://github.com/lqmanh/opencode-usage) when installed; the

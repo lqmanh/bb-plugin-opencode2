@@ -51,23 +51,25 @@ export const BB_TOOLS_DENY_RULE: PermissionRule = {
   effect: "deny",
 };
 
-/**
- * Session rule that hides OpenCode automations, which run outside BB turns;
- * BB has its own. The glob also hides an MCP server named `automation`.
- */
-const AUTOMATION_DENY_RULE: PermissionRule = {
-  action: "automation_*",
-  resource: "*",
-  effect: "deny",
-};
-
-/**
- * Exact actions rather than an `opencode_session_*` glob, so the read-only
- * `opencode_session_search` and `opencode_session_read` tools stay available.
- */
-const CROSS_SESSION_DENY_RULES: readonly PermissionRule[] = [
+const SESSION_DENY_RULES: readonly PermissionRule[] = [
+  // Automations run outside BB turns; BB has its own. The glob also hides an
+  // MCP server named `automation`.
+  { action: "automation_*", resource: "*", effect: "deny" },
+  // Exact actions rather than an `opencode_session_*` glob, so the read-only
+  // `opencode_session_search` and `opencode_session_read` tools stay available.
   { action: "opencode_session_create", resource: "*", effect: "deny" },
   { action: "opencode_session_prompt", resource: "*", effect: "deny" },
+  // Code Mode can call the OpenCode HTTP API directly, bypassing the tool
+  // rules above. Session mutations and automations stay denied; GET reads stay
+  // allowed.
+  { action: "opencode_api", resource: "POST /api/session*", effect: "deny" },
+  { action: "opencode_api", resource: "PATCH /api/session*", effect: "deny" },
+  { action: "opencode_api", resource: "DELETE /api/session*", effect: "deny" },
+  {
+    action: "opencode_api",
+    resource: "* /api/experimental/automation*",
+    effect: "deny",
+  },
 ];
 
 // OpenCode evaluates the agent ruleset and then the session ruleset, and the
@@ -93,8 +95,8 @@ const ACCEPT_EDITS_ALLOWED_ACTIONS = [
  *   always allowed instead of prompting twice.
  * - Disabled native subagents are denied outright, which OpenCode reports to
  *   the model as a tool error instead of interrupting the turn.
- * - OpenCode automations and cross-session create/prompt are always denied
- *   (see AUTOMATION_DENY_RULE and CROSS_SESSION_DENY_RULES).
+ * - Automations, cross-session create/prompt, and Code Mode mutations are
+ *   denied (see SESSION_DENY_RULES).
  */
 export function sessionPermissionRules(input: {
   permissionMode?: string;
@@ -136,7 +138,7 @@ export function sessionPermissionRules(input: {
   // write and patch tools use the edit action.
   if (input.planMode)
     rules.push({ action: "edit", resource: "*", effect: "deny" });
-  rules.push(AUTOMATION_DENY_RULE, ...CROSS_SESSION_DENY_RULES);
+  rules.push(...SESSION_DENY_RULES);
   return rules;
 }
 

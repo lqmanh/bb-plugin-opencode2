@@ -36,14 +36,22 @@ const docsReferenceItemId = `reference:${encodeReferenceId({
   alias: "docs",
 })}`;
 
-const crossSessionDenyRules = [
+const sessionDenyRules = [
+  { action: "automation_*", resource: "*", effect: "deny" },
   { action: "opencode_session_create", resource: "*", effect: "deny" },
   { action: "opencode_session_prompt", resource: "*", effect: "deny" },
+  { action: "opencode_api", resource: "POST /api/session*", effect: "deny" },
+  { action: "opencode_api", resource: "PATCH /api/session*", effect: "deny" },
+  { action: "opencode_api", resource: "DELETE /api/session*", effect: "deny" },
+  {
+    action: "opencode_api",
+    resource: "* /api/experimental/automation*",
+    effect: "deny",
+  },
 ];
 const alwaysDenyRules = [
   { action: "bb_opencode2_*", resource: "*", effect: "deny" },
-  { action: "automation_*", resource: "*", effect: "deny" },
-  ...crossSessionDenyRules,
+  ...sessionDenyRules,
 ];
 
 function mentionPart(
@@ -71,13 +79,16 @@ test("accept-edits asks for everything except reads, searches, and edits", () =>
     disableSubagents: false,
   });
   assert.deepEqual(rules[0], { action: "*", resource: "*", effect: "ask" });
+  const matches = (pattern: string, value: string) =>
+    new RegExp(
+      `^${pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`,
+    ).test(value);
   const effect = (action: string, resource = "*") =>
     // OpenCode evaluates rules in order and the last match wins.
     rules
       .filter(
         (rule) =>
-          (rule.action === "*" || rule.action === action) &&
-          (rule.resource === "*" || rule.resource === resource),
+          matches(rule.action, action) && matches(rule.resource, resource),
       )
       .at(-1)?.effect;
   assert.equal(effect("shell"), "ask");
@@ -85,8 +96,12 @@ test("accept-edits asks for everything except reads, searches, and edits", () =>
   assert.equal(effect("edit"), "allow");
   assert.equal(effect("read"), "allow");
   assert.equal(effect("read", "*.env"), "ask");
-  for (const rule of crossSessionDenyRules)
-    assert.equal(effect(rule.action), rule.effect);
+  assert.equal(effect("opencode_api", "POST /api/session/abc/prompt"), "deny");
+  assert.equal(
+    effect("opencode_api", "GET /api/experimental/automation"),
+    "deny",
+  );
+  assert.notEqual(effect("opencode_api", "GET /api/session"), "deny");
 });
 
 test("full mode allows everything and auto keeps OpenCode's agent rules", () => {
@@ -128,12 +143,11 @@ test("each session sees only its own BB tool server, and subagents are denied", 
     dynamicToolServer: "bb_opencode2_abc",
     dynamicToolNames: ["bb_echo"],
   });
-  assert.deepEqual(rules.slice(-6), [
+  assert.deepEqual(rules.slice(-10), [
     { action: "bb_opencode2_*", resource: "*", effect: "deny" },
     { action: "bb_opencode2_abc_*", resource: "*", effect: "allow" },
     { action: "subagent", resource: "*", effect: "deny" },
-    { action: "automation_*", resource: "*", effect: "deny" },
-    ...crossSessionDenyRules,
+    ...sessionDenyRules,
   ]);
 });
 

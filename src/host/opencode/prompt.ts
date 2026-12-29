@@ -225,7 +225,6 @@ export function promptBody(
   input: RecordValue[],
   opts?: {
     configuredSkillNames?: ReadonlySet<string>;
-    disableSubagents?: boolean;
     nativeSkills?: ReadonlyMap<string, string | undefined>;
     nativeSkillRoots?: ReadonlySet<string>;
     skillFiles?: ReadonlyMap<string, string>;
@@ -244,11 +243,6 @@ export function promptBody(
     }
     if (part.type === "image") files.push({ uri: part.url });
   }
-  // Native subagent enforcement is permission-reject only (see
-  // automaticPermissionReply). The prompt is sent unchanged; when a
-  // task/subagent call fails while disabled, toolFailureError surfaces the
-  // warning on that failure result instead.
-  void opts?.disableSubagents;
   const body = text.join("\n");
   const skills: PromptSkill[] = [];
   let textOffset = 0;

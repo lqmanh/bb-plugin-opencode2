@@ -25,7 +25,7 @@ test("releaseSessionTools swallows a failed removal", async () => {
   const session = fakeSession("ses_1");
   session.dynamicToolProxy = fakeProxy("bb_1", () => events.push("close"));
 
-  const removed = await releaseSessionTools(session, "replaced", async () => {
+  await releaseSessionTools(session, "replaced", async () => {
     events.push("api");
     return createFakeOpenCodeClient({
       experimental: {
@@ -39,20 +39,18 @@ test("releaseSessionTools swallows a failed removal", async () => {
     });
   });
 
-  assert.equal(removed, false);
   assert.deepEqual(events, ["close", "api", "remove"]);
   assert.equal(session.dynamicToolProxy, undefined);
 });
 
-test("removeMcpServers runs removals in parallel and keeps only successful IDs", async () => {
+test("removeMcpServers runs removals in parallel and swallows failures", async () => {
   const started: string[] = [];
   let releaseFirst!: () => void;
   const firstGate = new Promise<void>((resolve) => {
     releaseFirst = resolve;
   });
-  const servers = ["ses_a", "ses_b", "ses_c"].map((providerThreadId) => ({
-    providerThreadId,
-    serverName: `bb_${providerThreadId}`,
+  const servers = ["bb_a", "bb_b", "bb_c"].map((serverName) => ({
+    serverName,
     cwd: "/repo",
   }));
   const client = createFakeOpenCodeClient({
@@ -64,8 +62,8 @@ test("removeMcpServers runs removals in parallel and keeps only successful IDs",
         ) => {
           started.push(input.server);
           assert.ok(options?.signal instanceof AbortSignal);
-          if (input.server === "bb_ses_a") await firstGate;
-          if (input.server === "bb_ses_b") throw new Error("server is gone");
+          if (input.server === "bb_a") await firstGate;
+          if (input.server === "bb_b") throw new Error("server is gone");
         },
       },
     },
@@ -74,8 +72,8 @@ test("removeMcpServers runs removals in parallel and keeps only successful IDs",
   const removing = removeMcpServers(client, servers);
 
   // All removals start before the first one resolves: one batch, not a loop.
-  assert.deepEqual(started.sort(), ["bb_ses_a", "bb_ses_b", "bb_ses_c"]);
+  assert.deepEqual(started.sort(), ["bb_a", "bb_b", "bb_c"]);
 
   releaseFirst();
-  assert.deepEqual(await removing, ["ses_a", "ses_c"]);
+  await removing;
 });

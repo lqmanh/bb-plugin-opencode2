@@ -8,25 +8,38 @@ shapes, not the semantics below. Docs: https://opencode.ai/v2/docs/build/client.
 Rules are `{action, resource, effect: allow|deny|ask}`. OpenCode merges agent
 and session rules, with the last match winning. `session.update` replaces the
 session ruleset. Permission actions are tool names; MCP tools use
-`<server>_<tool>`. BB sessions deny `automation_*` in every permission mode
-(this also hides an MCP server named `automation`) and deny
-`opencode_session_create` and `opencode_session_prompt`; read-only session
-search and read stay available. OpenCode automations stay available outside BB.
+`<server>_<tool>`.
+
+BB sessions deny these in every permission mode, because the work would run
+outside BB: no thread or timeline, no permission prompts, and Stop would not
+reach it.
+
+- `automation_*` (this also hides an MCP server named `automation`)
+- `opencode_session_create` and `opencode_session_prompt`
+- Code Mode `opencode_api` calls: `POST`, `PATCH`, and `DELETE` on
+  `/api/session*`, and everything on `/api/experimental/automation*`
+
+Reading and searching sessions stays allowed.
 
 The bridge answers permission requests for the active turn, including a run
 woken by a report, and for background children after their parent turn. A
-subagent's own subagents use the top-level task row.
+subagent's own subagents use the top-level task row; their output is not shown.
 
 ## Events
 
 - The stream is live-only; reconcile active turns after a reconnect.
+- Events are handled in order per thread. An event without a known thread waits
+  for all threads.
 - `session.inbox.delivered.inboxID` is the prompt message ID. Ignore
   `session.execution.*` until it arrives so earlier work does not end the turn.
-- Tool input comes from `session.tool.called.input` or the accumulated
-  `session.tool.input.ended` text.
+- Tool input comes from `session.tool.called.input`. The accumulated
+  `session.tool.input.ended` text is used only when a tool ends without a
+  `called` event.
+- Code Mode (`execute`) lists the calls it made in `metadata.toolCalls`. BB
+  can't retitle an open tool row, so the title is set when the row closes.
 - Shells stream via `session.tool.progress` + `shell.output` cursors. A non-zero
   exit can still be `session.tool.success`: `metadata.exit` carries the code for
-  exited commands, while signalled commands set `metadata.signal` and no exit.
+  exited commands, while signaled commands set `metadata.signal` and no exit.
   Their content ends with `Exit code: N` or `Exit code: N (SIGTERM)`.
 - Edit success carries patches in `metadata.files`; write success has no patch,
   so write rows show only path and kind.
@@ -51,7 +64,8 @@ with `turn.open` and no input row, so its reply, tools, permissions, and forms
 reach BB. A BB message sent meanwhile steers into that turn. After an interrupt,
 reports from stopped children settle their task rows but do not open a turn
 until the next user action. A child that finishes without a report
-(`notify: false`) settles after a short grace period.
+(`notify: false`) settles after a short grace period, unless its job still runs:
+a child waiting for its own subagents is idle with a final outcome.
 
 Both kinds render as thread-scoped `backgroundTask` rows. A foreground shell
 that OpenCode backgrounds is closed and replaced by one task row. Fast
@@ -77,18 +91,15 @@ Subagent tasks use `session.get`’s outcome when the child is idle for
 succeeded/failed/interrupted. Otherwise `session.active` decides: a present
 child stays open, while an absent child is re-read once and settles from a late
 outcome or as stopped. Missing child sessions settle as stopped, and other
-errors stay open. Reconciled subagent rows have no summary.
-
-`session.background` backgrounds every active foreground backgroundable tool. It
-is all-or-nothing, returns no count, and is exposed as a thread menu action. The
-host worker resolves the provider session through a registry shared with the
-provider bridge under the plugin runtime root.
+errors stay open. Reconciled subagent rows have no summary because the session
+API exposes no result text.
 
 `thread/stop` with `interrupt` stops background work before the parent. Stop
 cancels every running background job for the session and its descendants,
-whatever its kind, and waits briefly for cancelled subagents to settle because
+whatever its kind, and waits briefly for canceled subagents to settle because
 their reports can wake an idle parent. `release` leaves OpenCode work alone. BB
-settles open rows after a worker restart and does not recreate them.
+settles open rows as interrupted after a worker restart, and the plugin does not
+recreate them.
 
 ## Diffs
 
@@ -109,9 +120,9 @@ row. A form arriving before its row is stashed.
 
 BB supports `string`, `number`, `integer`, `boolean`, and `multiselect` fields.
 Forms with external fields, conditions, hidden-only fields, or too many
-questions/options are cancelled with a message that OpenCode returns to the
-model as a tool failure. Hidden fields use their defaults; required flags,
-defaults, limits, and common formats are applied when mapping answers.
+questions/options are canceled with a message that OpenCode returns to the model
+as a tool failure. Hidden fields use their defaults; required flags, defaults,
+limits, and common formats are applied when mapping answers.
 
 ## Commands and plan mode
 
@@ -179,7 +190,7 @@ reason.
 ## Two-way state
 
 Agent selections in OpenCode update BB's `agent` option. Renames update only
-untitled BB threads. A form answered or cancelled in another client is recorded;
+untitled BB threads. A form answered or canceled in another client is recorded;
 its BB row closes when the user answers or the turn ends. A permission answered
 elsewhere is recorded so this plugin does not send a stale reply.
 
@@ -267,39 +278,31 @@ minor releases. Used APIs have no fallback; check them on every OpenCode bump.
   dynamic-tools MCP server.
 - `experimental.session.instructions.entry.put`, `remove`: Install BB
   instructions.
-- `experimental.job.list`: Lists image jobs for reconnect and running jobs for
-  Stop, including descendants; delivered jobs leave the list, so history is
-  primary.
+- `experimental.job.list`: Lists image jobs for reconnect, running jobs for
+  Stop, including descendants, and running subagent jobs before a task row
+  settles; delivered jobs leave the list, so history is primary.
 - `experimental.job.cancel`: Cancels running jobs on Stop. Thread Stop passes
   `quiet: true` so the agent isn't woken; a single task Stop does not, so the
   agent learns the task stopped.
-- `experimental.session.wait`: Waits during Stop for cancelled nested subagents
-  and the stopped subagent itself to settle, bounded and best effort.
+- `experimental.session.wait`: Waits briefly during Stop for subagents to
+  settle, best effort.
 
 **Excluded**
 
-- `experimental.mcp.*` (other): Management UI not needed.
 - `experimental.config.update`: Only accepts `shell`; the global config is
   edited directly.
 - `experimental.usage.limits`: Use
   [opencode-usage](https://github.com/lqmanh/opencode-usage) instead.
-- `experimental.session.stats`, `import`, `export`: No BB surface.
 - `experimental.automation.*`: BB has its own automations.
-- `experimental.artifacts.*`, `persistentPty.*`: No matching BB surface, or
-  overlaps BB terminals.
-- `experimental.generate.text`, `generate.image`, `decisions`, `voice.*`: BB has
-  its own services; not needed.
-- `experimental.integration.wellknown.add`, `file.write/watch/unwatch`,
-  `media.get`, `migration.v1.status`, `session.log/skill`: Not needed, or
-  overlaps BB APIs.
+- `experimental.artifacts.*`: No matching BB surface.
+- `experimental.persistentPty.*`: Overlaps BB terminals.
 
 ### Known gaps
 
 - Command turns without an inbox message have no rewind checkpoint.
 - A run woken by a report has no turn diff; per-tool file-change rows still show
   its edits.
-- Background task rows do not survive a worker restart; BB settles them as
-  interrupted and the plugin does not recreate them.
+- A Code Mode API call can still cancel another thread's background job.
 - Code Mode images have no running row or prompt, and a missed report is not
   recovered.
 - An image task stays open after a reconnect when both its history report and
@@ -309,10 +312,6 @@ minor releases. Used APIs have no fallback; check them on every OpenCode bump.
 - Background shells survive turn handoffs but not `opencode service restart` or
   `stop` (#62978); a vanished shell settles as stopped without its exit code or
   output.
-- A subagent started by another subagent counts toward usage and shows its
-  permissions and forms under the top-level task row; its output is not shown.
-- Reconciled subagent rows have no summary; the session API exposes no result
-  text.
 - Turn reconciliation is covered by unit tests only; a dropped event stream was
   never reproduced live.
 - Unknown OpenCode events are dropped rather than forwarded as diagnostics.
